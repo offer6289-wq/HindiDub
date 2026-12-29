@@ -1,5 +1,8 @@
 package com.hindidub.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -10,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -53,13 +57,33 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) {
+                    // Proceed regardless of grant so dubbing still works in-app
+                    viewModel.startDubbing()
+                }
+
                 MainScreen(
                     state = state,
+                    onSelectInputMode = viewModel::setInputMode,
+                    onYouTubeUrlChanged = viewModel::updateYouTubeUrl,
                     onPickVideo = { pickVideoLauncher.launch(arrayOf("video/*")) },
                     onSelectLanguage = viewModel::selectLanguage,
                     onRetryDownload = viewModel::retryModelDownload,
                     onOpenTtsSettings = viewModel::openTtsSettings,
-                    onStartDubbing = viewModel::startDubbing,
+                    onStartDubbing = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.startDubbing()
+                        }
+                    },
                     onCancelDubbing = viewModel::cancelDubbing,
                     onOpenSavedVideo = viewModel::openSavedVideo,
                     onShareSavedVideo = viewModel::shareSavedVideo,

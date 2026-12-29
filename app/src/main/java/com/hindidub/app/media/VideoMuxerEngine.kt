@@ -282,7 +282,11 @@ object VideoMuxerEngine {
         var muxerStarted = false
 
         try {
-            videoExtractor.setDataSource(context, sourceVideoUri, null)
+            if (sourceVideoUri.scheme == "file" && sourceVideoUri.path != null) {
+                videoExtractor.setDataSource(sourceVideoUri.path!!)
+            } else {
+                videoExtractor.setDataSource(context, sourceVideoUri, null)
+            }
             audioExtractor.setDataSource(dubbedAudioFile.absolutePath)
 
             var srcVideoTrack = -1
@@ -384,7 +388,11 @@ object VideoMuxerEngine {
     private fun readVideoRotation(context: Context, uri: Uri): Int {
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(context, uri)
+            if (uri.scheme == "file" && uri.path != null) {
+                retriever.setDataSource(uri.path!!)
+            } else {
+                retriever.setDataSource(context, uri)
+            }
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
                 ?.toIntOrNull() ?: 0
         } catch (_: Exception) {

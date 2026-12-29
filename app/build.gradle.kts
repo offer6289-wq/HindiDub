@@ -13,8 +13,8 @@ android {
         applicationId = "com.hindidub.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-phase2"
+        versionCode = 4
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -48,6 +48,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // Required by NewPipeExtractor for minSdk < 33
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -78,6 +80,8 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
+
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -94,6 +98,9 @@ dependencies {
 
     // On-device translation (Phase 2) - free, offline after model download
     implementation("com.google.mlkit:translate:17.0.3")
+
+    // YouTube stream extraction (Phase 3) - pure Java v0.26.5 compatible with Kotlin 2.0
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
 
     // Unit tests
     testImplementation("junit:junit:4.13.2")

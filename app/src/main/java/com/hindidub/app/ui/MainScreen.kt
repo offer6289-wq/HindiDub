@@ -25,13 +25,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
@@ -51,8 +55,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults.SecondaryIndicator
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,6 +101,8 @@ import com.hindidub.app.ui.theme.TextSecondary
 @Composable
 fun MainScreen(
     state: MainUiState,
+    onSelectInputMode: (InputSourceMode) -> Unit,
+    onYouTubeUrlChanged: (String) -> Unit,
     onPickVideo: () -> Unit,
     onSelectLanguage: (SourceLanguage) -> Unit,
     onRetryDownload: () -> Unit,
@@ -161,11 +174,12 @@ fun MainScreen(
                 }
             }
 
-            // Video picker card
-            item(key = "picker") {
-                VideoPickerCard(
-                    video = state.selectedVideo,
-                    enabled = !state.isBusy,
+            // Input mode switcher + Local File / YouTube URL card
+            item(key = "source_card") {
+                SourceInputSection(
+                    state = state,
+                    onSelectInputMode = onSelectInputMode,
+                    onYouTubeUrlChanged = onYouTubeUrlChanged,
                     onPickVideo = onPickVideo
                 )
             }
@@ -188,7 +202,7 @@ fun MainScreen(
                 )
             }
 
-            // Stage progress card
+            // Stage progress card + full stage stepper
             if (state.pipelineStage != PipelineStage.IDLE) {
                 item(key = "progress") {
                     PipelineProgressCard(
@@ -197,7 +211,8 @@ fun MainScreen(
                         detail = state.statusDetail,
                         segmentCount = state.segments.size,
                         wordCount = state.totalWordCount,
-                        speechMs = state.totalSpeechMs
+                        speechMs = state.totalSpeechMs,
+                        showLongVideoHint = (state.selectedVideo?.durationMs ?: 0L) > 20 * 60_000L
                     )
                 }
             }
@@ -278,14 +293,14 @@ private fun AppHeader(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.5).sp
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 Surface(
-                    color = AccentSaffron.copy(alpha = 0.16f),
+                    color = AccentTealSoft,
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
-                        text = "PHASE 2",
-                        color = AccentSaffron,
+                        text = "v1.0",
+                        color = AccentTeal,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -295,7 +310,7 @@ private fun AppHeader(
             Spacer(Modifier.height(2.dp))
             val ttsLine = when (ttsStatus) {
                 is TtsCheckResult.Ready -> "On-device dubbing • Hindi voice ready"
-                is TtsCheckResult.MissingHindiVoice -> "On-device dubbing • Hindi TTS voice missing"
+                is TtsCheckResult.MissingHindiVoice -> "On-device dubbing • Hindi voice missing"
                 else -> "On-device video dubbing • No API keys"
             }
             Text(
@@ -345,6 +360,225 @@ private fun AppHeader(
 }
 
 @Composable
+private fun SourceInputSection(
+    state: MainUiState,
+    onSelectInputMode: (InputSourceMode) -> Unit,
+    onYouTubeUrlChanged: (String) -> Unit,
+    onPickVideo: () -> Unit
+) {
+    val selectedTab = if (state.inputMode == InputSourceMode.LOCAL_FILE) 0 else 1
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+        border = BorderStroke(1.dp, BorderSubtle),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            TabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = SurfaceDark,
+                contentColor = AccentSaffron,
+                indicator = { tabPositions ->
+                    SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+                        color = AccentSaffron
+                    )
+                },
+                modifier = Modifier.clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+            ) {
+                Tab(
+                    selected = selectedTab == 0,
+                    enabled = !state.isBusy,
+                    onClick = { onSelectInputMode(InputSourceMode.LOCAL_FILE) },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Local Video", fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    selectedContentColor = AccentSaffron,
+                    unselectedContentColor = TextSecondary
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    enabled = !state.isBusy,
+                    onClick = { onSelectInputMode(InputSourceMode.YOUTUBE_URL) },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("YouTube URL", fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    selectedContentColor = AccentSaffron,
+                    unselectedContentColor = TextSecondary
+                )
+            }
+
+            if (state.inputMode == InputSourceMode.LOCAL_FILE) {
+                VideoPickerBody(
+                    video = state.selectedVideo,
+                    enabled = !state.isBusy,
+                    onPickVideo = onPickVideo
+                )
+            } else {
+                YouTubeInputBody(
+                    url = state.youtubeUrl,
+                    isValid = state.isYouTubeUrlValid,
+                    enabled = !state.isBusy,
+                    onUrlChanged = onYouTubeUrlChanged
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoPickerBody(
+    video: VideoMetadata?,
+    enabled: Boolean,
+    onPickVideo: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onPickVideo)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (video != null) AccentTealSoft else SurfaceElevated),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.VideoFile,
+                contentDescription = null,
+                tint = if (video != null) AccentTeal else AccentSaffron,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            if (video == null) {
+                Text(
+                    text = "Pick a video from phone",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Uses system file picker • Works fully offline",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+            } else {
+                Text(
+                    text = video.displayName,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                val parts = buildList {
+                    if (video.durationMs > 0L) {
+                        add(TimecodeFormatter.formatMs(video.durationMs, includeCentiseconds = false))
+                    }
+                    if (video.width != null && video.height != null) {
+                        add("${video.width}×${video.height}")
+                    }
+                    if (video.audioSampleRate != null) {
+                        add("${video.audioSampleRate / 1000} kHz")
+                    }
+                    if (video.sizeBytes != null && video.sizeBytes > 0L) {
+                        add(TimecodeFormatter.formatFileSize(video.sizeBytes))
+                    }
+                }
+                Text(
+                    text = if (parts.isNotEmpty()) parts.joinToString(" • ") else "Ready to dub",
+                    color = AccentTeal,
+                    fontSize = 12.sp
+                )
+            }
+        }
+        if (video != null && enabled) {
+            TextButton(onClick = onPickVideo) {
+                Text("Change", color = AccentSaffron)
+            }
+        }
+    }
+}
+
+@Composable
+private fun YouTubeInputBody(
+    url: String,
+    isValid: Boolean,
+    enabled: Boolean,
+    onUrlChanged: (String) -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+
+    Column(modifier = Modifier.padding(16.dp)) {
+        OutlinedTextField(
+            value = url,
+            onValueChange = onUrlChanged,
+            enabled = enabled,
+            singleLine = true,
+            label = { Text("Paste YouTube video link") },
+            placeholder = { Text("https://youtu.be/... or youtube.com/watch?v=...") },
+            isError = url.isNotBlank() && !isValid,
+            trailingIcon = {
+                if (url.isNotEmpty()) {
+                    IconButton(onClick = { onUrlChanged("") }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = TextSecondary)
+                    }
+                } else {
+                    IconButton(onClick = {
+                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                        if (pasted.isNotEmpty()) onUrlChanged(pasted)
+                    }) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = AccentSaffron)
+                    }
+                }
+            },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = AccentSaffron,
+                unfocusedBorderColor = BorderSubtle,
+                focusedLabelColor = AccentSaffron,
+                unfocusedLabelColor = TextSecondary,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                cursorColor = AccentSaffron,
+                errorBorderColor = ErrorRed
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = when {
+                url.isBlank() -> "Uses NewPipeExtractor (no API key). Note: YouTube changes can sometimes break extraction; local files always work."
+                isValid -> "Valid YouTube link — ready to download & dub in Hindi."
+                else -> "That doesn't look like a valid YouTube video URL."
+            },
+            color = when {
+                url.isNotBlank() && !isValid -> ErrorRed
+                isValid -> AccentTeal
+                else -> TextSecondary
+            },
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
 private fun MissingHindiTtsCard(onOpenTtsSettings: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = AccentSaffron.copy(alpha = 0.12f)),
@@ -370,7 +604,7 @@ private fun MissingHindiTtsCard(onOpenTtsSettings: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Your phone needs a Hindi Text-to-Speech voice to speak the translated dialogue. Install Hindi (India) voice data in TTS Settings, then come back.",
+                text = "Your phone needs a Hindi Text-to-Speech voice to generate Hindi audio. Tap below to open TTS Settings and install Hindi (India) voice data.",
                 color = TextSecondary,
                 fontSize = 12.sp,
                 lineHeight = 17.sp
@@ -719,100 +953,11 @@ private fun ErrorBanner(
                 }
             }
             if (showTtsSettingsButton) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 TextButton(onClick = onOpenTtsSettings) {
                     Icon(Icons.Rounded.Settings, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Open TTS Settings", color = AccentSaffron, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VideoPickerCard(
-    video: VideoMetadata?,
-    enabled: Boolean,
-    onPickVideo: () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = BorderStroke(1.dp, if (video != null) AccentTeal.copy(alpha = 0.35f) else BorderSubtle),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onPickVideo)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (video != null) AccentTealSoft else SurfaceElevated),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.VideoFile,
-                    contentDescription = null,
-                    tint = if (video != null) AccentTeal else AccentSaffron,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                if (video == null) {
-                    Text(
-                        text = "Pick a video from phone",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Uses system file picker • No storage permission needed",
-                        color = TextSecondary,
-                        fontSize = 12.sp
-                    )
-                } else {
-                    Text(
-                        text = video.displayName,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    val parts = buildList {
-                        if (video.durationMs > 0L) {
-                            add(TimecodeFormatter.formatMs(video.durationMs, includeCentiseconds = false))
-                        }
-                        if (video.width != null && video.height != null) {
-                            add("${video.width}×${video.height}")
-                        }
-                        if (video.audioSampleRate != null) {
-                            add("${video.audioSampleRate / 1000} kHz")
-                        }
-                        if (video.sizeBytes != null && video.sizeBytes > 0L) {
-                            add(TimecodeFormatter.formatFileSize(video.sizeBytes))
-                        }
-                    }
-                    Text(
-                        text = if (parts.isNotEmpty()) parts.joinToString(" • ") else "Ready to dub",
-                        color = AccentTeal,
-                        fontSize = 12.sp
-                    )
-                }
-            }
-            if (video != null && enabled) {
-                TextButton(onClick = onPickVideo) {
-                    Text("Change", color = AccentSaffron)
                 }
             }
         }
@@ -882,9 +1027,6 @@ private fun PrimaryActionSection(
     onStart: () -> Unit,
     onCancel: () -> Unit
 ) {
-    val canStart = state.isModelsReady && state.selectedVideo != null &&
-        state.selectedVideo.hasAudioTrack && !state.isBusy
-
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.isBusy) {
             OutlinedButton(
@@ -907,7 +1049,7 @@ private fun PrimaryActionSection(
         } else {
             Button(
                 onClick = onStart,
-                enabled = canStart,
+                enabled = state.canStartDubbing,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(60.dp),
@@ -937,9 +1079,12 @@ private fun PrimaryActionSection(
             Text(
                 text = when {
                     !state.isModelsReady -> "Downloading offline speech & translation models..."
-                    state.selectedVideo == null -> "Pick a video above, then tap Dub in Hindi. Saves to Movies/HindiDub."
                     state.isMissingHindiTts -> "Install a Hindi TTS voice first so Hindi audio can be generated."
-                    else -> "Replaces speech with timeline-synced Hindi dub • Silence gaps stay silent."
+                    state.inputMode == InputSourceMode.LOCAL_FILE && state.selectedVideo == null ->
+                        "Pick a video or paste a YouTube link, then tap Dub in Hindi."
+                    state.inputMode == InputSourceMode.YOUTUBE_URL && !state.isYouTubeUrlValid ->
+                        "Paste a valid YouTube link above to start."
+                    else -> "Runs in background with notification & Cancel button • Saves to Movies/HindiDub."
                 },
                 color = TextSecondary,
                 fontSize = 12.sp,
@@ -949,6 +1094,15 @@ private fun PrimaryActionSection(
     }
 }
 
+private val ORDERED_STAGES = listOf(
+    PipelineStage.DOWNLOADING,
+    PipelineStage.LISTENING,
+    PipelineStage.TRANSLATING,
+    PipelineStage.SYNTHESIZING,
+    PipelineStage.BUILDING,
+    PipelineStage.SAVED
+)
+
 @Composable
 private fun PipelineProgressCard(
     stage: PipelineStage,
@@ -956,13 +1110,15 @@ private fun PipelineProgressCard(
     detail: String,
     segmentCount: Int,
     wordCount: Int,
-    speechMs: Long
+    speechMs: Long,
+    showLongVideoHint: Boolean
 ) {
     val accent = when (stage) {
         PipelineStage.SAVED -> AccentTeal
         PipelineStage.ERROR, PipelineStage.CANCELLED -> ErrorRed
         else -> AccentSaffron
     }
+    val currentStageIdx = ORDERED_STAGES.indexOf(stage)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
@@ -1005,6 +1161,31 @@ private fun PipelineProgressCard(
                 strokeCap = StrokeCap.Round
             )
 
+            // Compact 6-stage stepper indicator
+            if (currentStageIdx >= 0) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ORDERED_STAGES.forEachIndexed { i, _ ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(
+                                    when {
+                                        i < currentStageIdx || stage == PipelineStage.SAVED -> AccentTeal
+                                        i == currentStageIdx -> AccentSaffron
+                                        else -> SurfaceElevated
+                                    }
+                                )
+                        )
+                    }
+                }
+            }
+
             if (detail.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -1012,6 +1193,24 @@ private fun PipelineProgressCard(
                     color = TextSecondary,
                     fontSize = 12.sp
                 )
+            }
+
+            if (showLongVideoHint && stage != PipelineStage.SAVED && stage != PipelineStage.ERROR) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = AccentSaffron,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Long video — keep your phone charging.",
+                        color = AccentSaffron,
+                        fontSize = 11.sp
+                    )
+                }
             }
 
             if (segmentCount > 0) {
@@ -1199,12 +1398,12 @@ private fun HonestLimitsDialog(onDismiss: () -> Unit) {
                     fontSize = 13.sp
                 )
                 Text(
-                    text = "• Time-stretching is capped at 0.7×–1.4× so dialogue stays natural while matching the original timeline.",
+                    text = "• Time-stretching is capped at 0.7×–1.4× so dialogue stays natural while staying synced to original speech windows.",
                     color = TextSecondary,
                     fontSize = 13.sp
                 )
                 Text(
-                    text = "• YouTube extraction (coming in Phase 3) can break when YouTube changes things; local video dubbing always works.",
+                    text = "• YouTube extraction can break when YouTube changes things; local video file dubbing always works.",
                     color = TextSecondary,
                     fontSize = 13.sp
                 )

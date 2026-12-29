@@ -42,7 +42,11 @@ object AudioExtractor {
 
         val extractor = MediaExtractor()
         return try {
-            extractor.setDataSource(context, uri, null)
+            if (uri.scheme == "file" && uri.path != null) {
+                extractor.setDataSource(uri.path!!)
+            } else {
+                extractor.setDataSource(context, uri, null)
+            }
             var durationUs = 0L
             var width: Int? = null
             var height: Int? = null
@@ -105,7 +109,11 @@ object AudioExtractor {
         var totalFramesEmitted = 0L
 
         try {
-            extractor.setDataSource(context, uri, null)
+            if (uri.scheme == "file" && uri.path != null) {
+                extractor.setDataSource(uri.path!!)
+            } else {
+                extractor.setDataSource(context, uri, null)
+            }
             var audioTrackIndex = -1
             var audioFormat: MediaFormat? = null
             var durationUs = 0L

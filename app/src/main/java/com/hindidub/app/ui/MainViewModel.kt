@@ -7,11 +7,9 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hindidub.app.asr.ModelManager
-import com.hindidub.app.asr.TinyAsrTranscriber
 import com.hindidub.app.audio.AudioExtractor
 import com.hindidub.app.dub.DubbingPipeline
 import com.hindidub.app.dub.HindiTtsSynthesizer
-import com.hindidub.app.dub.MissingHindiTtsException
 import com.hindidub.app.dub.TtsCheckResult
 import com.hindidub.app.model.ModelDownloadItem
 import com.hindidub.app.model.ModelSetupState
@@ -20,7 +18,10 @@ import com.hindidub.app.model.SavedDubResult
 import com.hindidub.app.model.SourceLanguage
 import com.hindidub.app.model.TranscriptSegment
 import com.hindidub.app.model.VideoMetadata
+import com.hindidub.app.service.DubbingForegroundService
+import com.hindidub.app.service.DubbingSessionBus
 import com.hindidub.app.translate.HindiTranslator
+import com.hindidub.app.youtube.YouTubeUrlHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,7 +32,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class InputSourceMode {
+    LOCAL_FILE,
+    YOUTUBE_URL
+}
+
 data class MainUiState(
+    val inputMode: InputSourceMode = InputSourceMode.LOCAL_FILE,
+    val youtubeUrl: String = "",
     val selectedLanguage: SourceLanguage = SourceLanguage.ENGLISH,
     val modelSetupState: ModelSetupState = ModelSetupState.Checking,
     val ttsStatus: TtsCheckResult? = null,
@@ -41,13 +49,15 @@ data class MainUiState(
     val statusDetail: String = "",
     val segments: List<TranscriptSegment> = emptyList(),
     val savedResult: SavedDubResult? = null,
+    val isServiceRunning: Boolean = false,
     val errorMessage: String? = null,
     val errorNeedsTtsSettings: Boolean = false,
     val expandedSegmentIds: Set<Int> = emptySet(),
     val showLimitsDialog: Boolean = false
 ) {
     val isBusy: Boolean
-        get() = pipelineStage == PipelineStage.EXTRACTING ||
+        get() = isServiceRunning ||
+            pipelineStage == PipelineStage.EXTRACTING ||
             pipelineStage == PipelineStage.LISTENING ||
             pipelineStage == PipelineStage.TRANSLATING ||
             pipelineStage == PipelineStage.SYNTHESIZING ||
@@ -61,6 +71,15 @@ data class MainUiState(
     val isMissingHindiTts: Boolean
         get() = ttsStatus is TtsCheckResult.MissingHindiVoice
 
+    val isYouTubeUrlValid: Boolean
+        get() = YouTubeUrlHelper.isValidYouTubeUrl(youtubeUrl)
+
+    val canStartDubbing: Boolean
+        get() = isModelsReady && !isBusy && when (inputMode) {
+            InputSourceMode.LOCAL_FILE -> selectedVideo != null && selectedVideo.hasAudioTrack
+            InputSourceMode.YOUTUBE_URL -> isYouTubeUrlValid
+        }
+
     val totalWordCount: Int
         get() = segments.sumOf { it.words.size }
 
@@ -71,25 +90,47 @@ data class MainUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val modelManager = ModelManager(application.applicationContext)
-    private val transcriber = TinyAsrTranscriber(application.applicationContext, modelManager)
     private val translator = HindiTranslator()
     private val ttsSynthesizer = HindiTtsSynthesizer(application.applicationContext)
-    private val pipeline = DubbingPipeline(
-        context = application.applicationContext,
-        transcriber = transcriber,
-        translator = translator,
-        ttsSynthesizer = ttsSynthesizer
-    )
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var downloadJob: Job? = null
-    private var dubJob: Job? = null
 
     init {
+        // Clean orphaned temp dirs from any prior killed run
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!DubbingSessionBus.state.value.isRunning) {
+                DubbingPipeline.cleanupStaleTempDirs(application.applicationContext)
+            }
+        }
+        observeServiceBus()
         ensureModelsReady(SourceLanguage.ENGLISH)
         checkHindiTts()
+    }
+
+    private fun observeServiceBus() {
+        viewModelScope.launch {
+            DubbingSessionBus.state.collect { snap ->
+                _uiState.update { current ->
+                    current.copy(
+                        isServiceRunning = snap.isRunning,
+                        pipelineStage = snap.stage,
+                        progress = snap.progress,
+                        statusDetail = snap.statusDetail,
+                        segments = snap.segments,
+                        savedResult = snap.savedResult,
+                        errorMessage = when {
+                            snap.errorMessage != null -> snap.errorMessage
+                            snap.isRunning || snap.stage == PipelineStage.SAVED -> null
+                            else -> current.errorMessage
+                        },
+                        errorNeedsTtsSettings = snap.errorNeedsTtsSettings
+                    )
+                }
+            }
+        }
     }
 
     fun checkHindiTts() {
@@ -107,6 +148,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openTtsSettings() {
         HindiTtsSynthesizer.openTtsSettings(getApplication())
+    }
+
+    fun setInputMode(mode: InputSourceMode) {
+        if (_uiState.value.isBusy) return
+        _uiState.update {
+            it.copy(
+                inputMode = mode,
+                errorMessage = null,
+                errorNeedsTtsSettings = false
+            )
+        }
+    }
+
+    fun updateYouTubeUrl(url: String) {
+        _uiState.update {
+            it.copy(
+                youtubeUrl = url,
+                errorMessage = null
+            )
+        }
     }
 
     fun selectLanguage(language: SourceLanguage) {
@@ -225,7 +286,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         } catch (_: SecurityException) {
-            // Some document providers only grant temporary read access, which is fine for immediate use.
+            // Temporary read grant is fine
         }
 
         viewModelScope.launch {
@@ -233,17 +294,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val metadata = withContext(Dispatchers.IO) {
                     AudioExtractor.inspectVideo(ctx, uri)
                 }
+                DubbingSessionBus.clearForNewSource()
                 _uiState.update {
                     it.copy(
+                        inputMode = InputSourceMode.LOCAL_FILE,
                         selectedVideo = metadata,
-                        segments = emptyList(),
-                        savedResult = null,
                         expandedSegmentIds = emptySet(),
-                        pipelineStage = PipelineStage.IDLE,
-                        progress = 0f,
-                        statusDetail = if (!metadata.hasAudioTrack) {
-                            "This video has no audio track."
-                        } else "",
                         errorMessage = if (!metadata.hasAudioTrack) {
                             "This video does not contain an audio track to dub."
                         } else null,
@@ -263,114 +319,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startDubbing() {
         val state = _uiState.value
-        val video = state.selectedVideo ?: return
-        if (!state.isModelsReady || state.isBusy) return
-        if (!video.hasAudioTrack) {
-            _uiState.update {
-                it.copy(errorMessage = "This video has no audio track to dub.")
+        if (!state.canStartDubbing) {
+            if (state.inputMode == InputSourceMode.YOUTUBE_URL && !state.isYouTubeUrlValid) {
+                _uiState.update {
+                    it.copy(errorMessage = "Please paste a valid YouTube video URL.")
+                }
             }
             return
         }
 
-        dubJob?.cancel()
+        val ctx = getApplication<Application>().applicationContext
         _uiState.update {
             it.copy(
-                pipelineStage = PipelineStage.SYNTHESIZING,
-                progress = 0f,
-                statusDetail = "Preparing Hindi dubbing...",
-                segments = emptyList(),
-                savedResult = null,
-                expandedSegmentIds = emptySet(),
                 errorMessage = null,
-                errorNeedsTtsSettings = false
+                errorNeedsTtsSettings = false,
+                expandedSegmentIds = emptySet()
             )
         }
 
-        val uri = Uri.parse(video.uriString)
-        val lang = state.selectedLanguage
-        val durationMs = video.durationMs
-
-        dubJob = viewModelScope.launch {
-            try {
-                val result = pipeline.dubLocalVideo(
-                    uri = uri,
+        when (state.inputMode) {
+            InputSourceMode.LOCAL_FILE -> {
+                val video = state.selectedVideo ?: return
+                DubbingForegroundService.startLocalDub(
+                    context = ctx,
+                    videoUri = Uri.parse(video.uriString),
                     displayName = video.displayName,
-                    sourceLanguage = lang,
-                    durationMs = durationMs,
-                    onStage = { stage, prog, detail ->
-                        _uiState.update {
-                            it.copy(
-                                pipelineStage = stage,
-                                progress = prog,
-                                statusDetail = detail
-                            )
-                        }
-                    },
-                    onSegment = { newSegment ->
-                        _uiState.update { current ->
-                            current.copy(segments = current.segments + newSegment)
-                        }
-                    },
-                    onSegmentsUpdated = { updated ->
-                        _uiState.update { it.copy(segments = updated) }
-                    }
+                    language = state.selectedLanguage,
+                    durationMs = video.durationMs
                 )
-
-                _uiState.update {
-                    it.copy(
-                        pipelineStage = PipelineStage.SAVED,
-                        progress = 1f,
-                        savedResult = result,
-                        statusDetail = "Saved to Movies/HindiDub/${result.fileName}"
-                    )
-                }
-            } catch (e: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        pipelineStage = PipelineStage.CANCELLED,
-                        statusDetail = "Dubbing cancelled. Temp files cleaned up."
-                    )
-                }
-            } catch (e: MissingHindiTtsException) {
-                _uiState.update {
-                    it.copy(
-                        pipelineStage = PipelineStage.ERROR,
-                        statusDetail = "",
-                        errorMessage = e.message,
-                        errorNeedsTtsSettings = true,
-                        ttsStatus = TtsCheckResult.MissingHindiVoice
-                    )
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Dubbing failed", e)
-                val friendly = when {
-                    e.message?.contains("no speech", ignoreCase = true) == true ->
-                        "No speech was found in this video, so there is nothing to dub."
-                    e.message?.contains("unsupported video codec", ignoreCase = true) == true ->
-                        e.message
-                    e.message?.contains("no audio", ignoreCase = true) == true ->
-                        "This video has no audio track to dub."
-                    e.message?.contains("not downloaded", ignoreCase = true) == true ->
-                        "Offline models are missing. Please retry the model download."
-                    e.message?.contains("Hindi Text-to-Speech", ignoreCase = true) == true ->
-                        e.message
-                    else ->
-                        "Dubbing failed. The video format may be unsupported or the file may be damaged."
-                }
-                _uiState.update {
-                    it.copy(
-                        pipelineStage = PipelineStage.ERROR,
-                        statusDetail = "",
-                        errorMessage = friendly,
-                        errorNeedsTtsSettings = false
-                    )
-                }
+            }
+            InputSourceMode.YOUTUBE_URL -> {
+                DubbingForegroundService.startYouTubeDub(
+                    context = ctx,
+                    youtubeUrl = state.youtubeUrl.trim(),
+                    language = state.selectedLanguage
+                )
             }
         }
     }
 
     fun cancelDubbing() {
-        dubJob?.cancel()
+        DubbingForegroundService.cancel(getApplication())
     }
 
     fun openSavedVideo(result: SavedDubResult) {
@@ -420,6 +409,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissError() {
+        DubbingSessionBus.clearError()
         _uiState.update { it.copy(errorMessage = null, errorNeedsTtsSettings = false) }
     }
 
@@ -430,10 +420,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         downloadJob?.cancel()
-        dubJob?.cancel()
         translator.close()
         ttsSynthesizer.shutdown()
-        transcriber.close()
     }
 
     companion object {
