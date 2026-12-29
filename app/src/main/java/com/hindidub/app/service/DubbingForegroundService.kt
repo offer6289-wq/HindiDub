@@ -17,12 +17,15 @@ import androidx.core.app.NotificationCompat
 import com.hindidub.app.MainActivity
 import com.hindidub.app.asr.ModelManager
 import com.hindidub.app.asr.TinyAsrTranscriber
+import com.hindidub.app.cache.TranscriptCache
 import com.hindidub.app.dub.DubbingPipeline
-import com.hindidub.app.dub.HindiTtsSynthesizer
-import com.hindidub.app.dub.MissingHindiTtsException
 import com.hindidub.app.model.PipelineStage
+import com.hindidub.app.model.SavedDubResult
 import com.hindidub.app.model.SourceLanguage
+import com.hindidub.app.settings.SettingsStore
 import com.hindidub.app.translate.HindiTranslator
+import com.hindidub.app.tts.SherpaHindiTtsEngine
+import com.hindidub.app.tts.TtsModelManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,9 +35,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Foreground service that executes HindiDub jobs reliably for long (1-3 hour) videos
- * even when the screen turns off or the user switches apps, with a Cancel action button
- * and automatic temp-file cleanup.
+ * Foreground service executing v1.1.0 HindiDub jobs (local or YouTube, Audio-Only or MP4 Video)
+ * reliably for 1-3 hour inputs with progress notification, Cancel button, WakeLock, and cleanup.
  */
 class DubbingForegroundService : Service() {
 
@@ -42,10 +44,13 @@ class DubbingForegroundService : Service() {
     private var activeJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    private lateinit var settingsStore: SettingsStore
     private lateinit var modelManager: ModelManager
     private lateinit var transcriber: TinyAsrTranscriber
     private lateinit var translator: HindiTranslator
-    private lateinit var ttsSynthesizer: HindiTtsSynthesizer
+    private lateinit var ttsModelManager: TtsModelManager
+    private lateinit var ttsEngine: SherpaHindiTtsEngine
+    private lateinit var transcriptCache: TranscriptCache
     private lateinit var pipeline: DubbingPipeline
 
     private var lastNotifyMs = 0L
@@ -55,15 +60,20 @@ class DubbingForegroundService : Service() {
         createNotificationChannel()
         DubbingPipeline.cleanupStaleTempDirs(applicationContext)
 
+        settingsStore = SettingsStore(applicationContext)
         modelManager = ModelManager(applicationContext)
         transcriber = TinyAsrTranscriber(applicationContext, modelManager)
         translator = HindiTranslator()
-        ttsSynthesizer = HindiTtsSynthesizer(applicationContext)
+        ttsModelManager = TtsModelManager(applicationContext)
+        ttsEngine = SherpaHindiTtsEngine(applicationContext, ttsModelManager)
+        transcriptCache = TranscriptCache(applicationContext)
         pipeline = DubbingPipeline(
             context = applicationContext,
             transcriber = transcriber,
             translator = translator,
-            ttsSynthesizer = ttsSynthesizer
+            ttsModelManager = ttsModelManager,
+            ttsEngine = ttsEngine,
+            transcriptCache = transcriptCache
         )
     }
 
@@ -76,38 +86,48 @@ class DubbingForegroundService : Service() {
                 stopSelfCleanly()
                 return START_NOT_STICKY
             }
+
             ACTION_START_LOCAL -> {
                 val uriStr = intent.getStringExtra(EXTRA_VIDEO_URI) ?: return START_NOT_STICKY
                 val name = intent.getStringExtra(EXTRA_DISPLAY_NAME) ?: "Video"
+                val sizeBytes = intent.getLongExtra(EXTRA_SIZE_BYTES, -1L).takeIf { it >= 0L }
                 val langCode = intent.getStringExtra(EXTRA_LANG_CODE) ?: SourceLanguage.ENGLISH.code
                 val durationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L)
                 val lang = SourceLanguage.entries.firstOrNull { it.code == langCode } ?: SourceLanguage.ENGLISH
+                val settings = settingsStore.refresh()
+
                 startJob(
-                    title = "Dubbing $name",
-                    initialStage = PipelineStage.SYNTHESIZING
+                    title = "Dubbing $name (${settings.selectedTtsModel.shortName})",
+                    initialStage = PipelineStage.DOWNLOADING
                 ) {
                     pipeline.dubLocalVideo(
                         uri = Uri.parse(uriStr),
                         displayName = name,
+                        sizeBytes = sizeBytes,
                         sourceLanguage = lang,
                         durationMs = durationMs,
+                        settings = settings,
                         onStage = ::handleProgress,
                         onSegment = DubbingSessionBus::appendSegment,
                         onSegmentsUpdated = DubbingSessionBus::replaceSegments
                     )
                 }
             }
+
             ACTION_START_YOUTUBE -> {
                 val url = intent.getStringExtra(EXTRA_YOUTUBE_URL) ?: return START_NOT_STICKY
                 val langCode = intent.getStringExtra(EXTRA_LANG_CODE) ?: SourceLanguage.ENGLISH.code
                 val lang = SourceLanguage.entries.firstOrNull { it.code == langCode } ?: SourceLanguage.ENGLISH
+                val settings = settingsStore.refresh()
+
                 startJob(
-                    title = "Dubbing YouTube video",
+                    title = "Dubbing YouTube (${settings.selectedTtsModel.shortName})",
                     initialStage = PipelineStage.DOWNLOADING
                 ) {
                     pipeline.dubYouTubeVideo(
                         youtubeUrl = url,
                         sourceLanguage = lang,
+                        settings = settings,
                         onStage = ::handleProgress,
                         onSegment = DubbingSessionBus::appendSegment,
                         onSegmentsUpdated = DubbingSessionBus::replaceSegments
@@ -121,7 +141,7 @@ class DubbingForegroundService : Service() {
     private fun startJob(
         title: String,
         initialStage: PipelineStage,
-        block: suspend () -> com.hindidub.app.model.SavedDubResult
+        block: suspend () -> SavedDubResult
     ) {
         if (activeJob?.isActive == true) {
             Log.w(TAG, "Ignoring start request: dubbing job already running")
@@ -138,23 +158,14 @@ class DubbingForegroundService : Service() {
                 val result = block()
                 DubbingSessionBus.markSaved(result)
                 postCompletionNotification(
-                    title = "HindiDub saved to Gallery",
-                    text = "Movies/HindiDub/${result.fileName}"
+                    title = if (result.isAudioOnly) "HindiDub audio saved" else "HindiDub video saved",
+                    text = "${result.folderDisplay}/${result.fileName}"
                 )
             } catch (e: CancellationException) {
                 DubbingSessionBus.markCancelled()
                 postCompletionNotification(
                     title = "HindiDub cancelled",
                     text = "Temp files were cleaned up."
-                )
-            } catch (e: MissingHindiTtsException) {
-                DubbingSessionBus.markError(
-                    message = e.message ?: "No Hindi TTS voice installed.",
-                    needsTtsSettings = true
-                )
-                postCompletionNotification(
-                    title = "Hindi voice needed",
-                    text = "Open HindiDub to install a Hindi TTS voice."
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Dubbing job failed", e)
@@ -248,8 +259,7 @@ class DubbingForegroundService : Service() {
             .setContentIntent(openPending)
             .setAutoCancel(true)
             .build()
-        val nm = getSystemService(NotificationManager::class.java)
-        nm?.notify(DONE_NOTIFICATION_ID, notif)
+        getSystemService(NotificationManager::class.java)?.notify(DONE_NOTIFICATION_ID, notif)
     }
 
     private fun createNotificationChannel() {
@@ -269,7 +279,6 @@ class DubbingForegroundService : Service() {
             val pm = getSystemService(PowerManager::class.java) ?: return
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HindiDub::DubbingWakeLock").apply {
                 setReferenceCounted(false)
-                // Safety timeout: 4 hours max
                 acquire(4L * 60L * 60L * 1000L)
             }
         } catch (e: Exception) {
@@ -292,15 +301,23 @@ class DubbingForegroundService : Service() {
     private fun friendlyErrorMessage(e: Exception): String {
         val m = e.message ?: ""
         return when {
-            m.contains("valid YouTube", ignoreCase = true) ||
+            m.isNotBlank() && (
                 m.contains("YouTube", ignoreCase = true) ||
-                m.contains("Live streams", ignoreCase = true) ||
-                m.contains("Low storage", ignoreCase = true) ||
-                m.contains("no speech", ignoreCase = true) ||
-                m.contains("Unsupported video codec", ignoreCase = true) ||
-                m.contains("no audio", ignoreCase = true) ||
-                m.contains("Hindi Text-to-Speech", ignoreCase = true) -> m
-            else -> "Dubbing failed. Check the video format or internet connection and try again."
+                    m.contains("Live streams", ignoreCase = true) ||
+                    m.contains("Low storage", ignoreCase = true) ||
+                    m.contains("Not enough storage", ignoreCase = true) ||
+                    m.contains("no speech", ignoreCase = true) ||
+                    m.contains("Unsupported video codec", ignoreCase = true) ||
+                    m.contains("no audio", ignoreCase = true) ||
+                    m.contains("chosen folder", ignoreCase = true) ||
+                    m.contains("Download", ignoreCase = true) ||
+                    m.contains("checksum", ignoreCase = true) ||
+                    m.contains("phonemizer", ignoreCase = true) ||
+                    m.contains("Piper", ignoreCase = true) ||
+                    m.contains("Kokoro", ignoreCase = true) ||
+                    m.contains("Supertonic", ignoreCase = true)
+                ) -> m
+            else -> "Dubbing failed. Check your selected TTS model, video file, or internet connection and try again."
         }
     }
 
@@ -309,7 +326,6 @@ class DubbingForegroundService : Service() {
         releaseWakeLock()
         serviceScope.cancel()
         translator.close()
-        ttsSynthesizer.shutdown()
         transcriber.close()
         DubbingPipeline.cleanupStaleTempDirs(applicationContext)
         super.onDestroy()
@@ -329,6 +345,7 @@ class DubbingForegroundService : Service() {
 
         private const val EXTRA_VIDEO_URI = "video_uri"
         private const val EXTRA_DISPLAY_NAME = "display_name"
+        private const val EXTRA_SIZE_BYTES = "size_bytes"
         private const val EXTRA_YOUTUBE_URL = "youtube_url"
         private const val EXTRA_LANG_CODE = "lang_code"
         private const val EXTRA_DURATION_MS = "duration_ms"
@@ -337,6 +354,7 @@ class DubbingForegroundService : Service() {
             context: Context,
             videoUri: Uri,
             displayName: String,
+            sizeBytes: Long?,
             language: SourceLanguage,
             durationMs: Long
         ) {
@@ -344,6 +362,7 @@ class DubbingForegroundService : Service() {
                 action = ACTION_START_LOCAL
                 putExtra(EXTRA_VIDEO_URI, videoUri.toString())
                 putExtra(EXTRA_DISPLAY_NAME, displayName)
+                putExtra(EXTRA_SIZE_BYTES, sizeBytes ?: -1L)
                 putExtra(EXTRA_LANG_CODE, language.code)
                 putExtra(EXTRA_DURATION_MS, durationMs)
             }

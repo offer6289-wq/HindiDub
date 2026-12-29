@@ -9,7 +9,7 @@ on:
       tag:
         description: "Existing release tag to build and attach the APK to"
         required: true
-        default: "v0.1.0-phase1"
+        default: "v1.1.0"
 
 permissions:
   contents: write
@@ -43,6 +43,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.8"
+
+      - name: Download sherpa-onnx v2.0.4 Android AAR
+        run: |
+          mkdir -p app/libs
+          curl -fL --retry 3 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar" \
+            -o app/libs/sherpa-onnx-2.0.4.aar
+          ls -lh app/libs/sherpa-onnx-2.0.4.aar
 
       - name: Build TinyASR static library for arm64-v8a
         env:

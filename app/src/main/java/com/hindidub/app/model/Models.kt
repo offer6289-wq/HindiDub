@@ -79,11 +79,16 @@ data class TranscriptSegment(
 data class SavedDubResult(
     val galleryUriString: String,
     val fileName: String,
+    val folderDisplay: String,
+    val mimeType: String,
+    val isAudioOnly: Boolean,
     val durationMs: Long,
     val sizeBytes: Long,
     val segmentCount: Int,
     val placedClips: Int,
-    val truncatedClips: Int
+    val truncatedClips: Int,
+    val modelUsed: String = "",
+    val usedCache: Boolean = false
 )
 
 enum class PipelineStage(val label: String) {
@@ -93,7 +98,7 @@ enum class PipelineStage(val label: String) {
     LISTENING("Listening (speech to text)"),
     TRANSLATING("Translating"),
     SYNTHESIZING("Creating Hindi voice"),
-    BUILDING("Building video"),
+    BUILDING("Building output"),
     SAVED("Saved"),
     ERROR("Error"),
     CANCELLED("Cancelled")

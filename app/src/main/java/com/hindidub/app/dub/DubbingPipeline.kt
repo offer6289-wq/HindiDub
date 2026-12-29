@@ -6,13 +6,21 @@ import android.os.StatFs
 import android.util.Log
 import com.hindidub.app.asr.TinyAsrTranscriber
 import com.hindidub.app.audio.AudioExtractor
+import com.hindidub.app.cache.CachedTranscriptEntry
+import com.hindidub.app.cache.TranscriptCache
+import com.hindidub.app.media.AudioOnlyExporter
 import com.hindidub.app.media.VideoMuxerEngine
 import com.hindidub.app.model.PipelineStage
 import com.hindidub.app.model.SavedDubResult
 import com.hindidub.app.model.SourceLanguage
 import com.hindidub.app.model.TranscriptSegment
+import com.hindidub.app.settings.AppSettings
+import com.hindidub.app.settings.OutputMode
 import com.hindidub.app.translate.HindiTranslator
+import com.hindidub.app.tts.SherpaHindiTtsEngine
+import com.hindidub.app.tts.TtsModelManager
 import com.hindidub.app.youtube.YouTubeExtractor
+import com.hindidub.app.youtube.YouTubeUrlHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -21,41 +29,58 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
-class MissingHindiTtsException : IOException(
-    "No Hindi voice is installed on your phone. Tap 'Open TTS Settings' to install Hindi speech data."
-)
-
 /**
- * End-to-end on-device Hindi dubbing pipeline supporting both local video files (SAF)
- * and YouTube URLs (NewPipeExtractor). Uses streaming temp files and bounded RAM so
- * 1-3 hour videos can be processed safely, cleaning up all temp files afterwards.
+ * Full v1.1.0 HindiDub pipeline:
+ * 1. Auto-downloads selected neural Hindi TTS model (Piper / Kokoro / Supertonic) if missing.
+ * 2. Checks persistent transcript + translation cache (skips ASR & translation when switching TTS models!).
+ * 3. For YouTube URLs in Audio-Only mode, downloads ONLY the audio stream.
+ * 4. Merges tiny fragments into natural sentence-level segments while preserving timeline windows.
+ * 5. Synthesizes Hindi using sherpa-onnx v2.0.4 (single reused OfflineTts instance) with native speed control.
+ * 6. Gentle WSOLA (0.88x–1.18x) + silence-gap spillover (no overlap) + fade-in/out.
+ * 7. Exports either Audio Only (M4A/WAV, no video mux) or Video Attached (MP4 copy) to SAF folder or MediaStore.
  */
 class DubbingPipeline(
     private val context: Context,
     private val transcriber: TinyAsrTranscriber,
     private val translator: HindiTranslator,
-    private val ttsSynthesizer: HindiTtsSynthesizer
+    private val ttsModelManager: TtsModelManager,
+    private val ttsEngine: SherpaHindiTtsEngine,
+    private val transcriptCache: TranscriptCache
 ) {
 
     suspend fun dubYouTubeVideo(
         youtubeUrl: String,
         sourceLanguage: SourceLanguage,
+        settings: AppSettings,
         onStage: (stage: PipelineStage, progress: Float, detail: String) -> Unit,
         onSegment: (TranscriptSegment) -> Unit,
         onSegmentsUpdated: (List<TranscriptSegment>) -> Unit
     ): SavedDubResult {
-        checkFreeDiskSpace(minFreeBytes = 250L * 1024L * 1024L)
+        val watchUrl = YouTubeUrlHelper.normalizeWatchUrl(youtubeUrl)
+            ?: throw IOException("Please enter a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...).")
+
+        val isAudioOnly = settings.outputMode == OutputMode.AUDIO_ONLY
+        checkFreeDiskSpace(minFreeBytes = if (isAudioOnly) 180L * 1024L * 1024L else 300L * 1024L * 1024L)
         val jobTempDir = createJobTempDir()
 
         try {
-            // Verify Hindi TTS voice early before downloading a large YouTube video
-            ensureHindiTtsReady(onStage)
+            // 1) Auto-download selected TTS model if not yet installed
+            ensureSelectedTtsModelReady(settings, onStage)
             currentCoroutineContext().ensureActive()
 
-            onStage(PipelineStage.DOWNLOADING, 0.02f, "Resolving YouTube stream...")
-            val ytMedia = YouTubeExtractor.downloadVideoAndAudio(
-                rawUrl = youtubeUrl,
+            val cacheKey = transcriptCache.keyForYouTube(watchUrl, sourceLanguage)
+            val cached = transcriptCache.get(cacheKey)
+
+            // 2) Download YouTube stream (audio-only when output mode is AUDIO_ONLY!)
+            onStage(
+                PipelineStage.DOWNLOADING,
+                0.02f,
+                if (isAudioOnly) "Resolving YouTube audio stream..." else "Resolving YouTube video stream..."
+            )
+            val ytMedia = YouTubeExtractor.downloadMedia(
+                rawUrl = watchUrl,
                 targetDir = File(jobTempDir, "youtube"),
+                audioOnly = isAudioOnly,
                 onProgress = { p, detail ->
                     onStage(PipelineStage.DOWNLOADING, p, detail)
                 }
@@ -63,24 +88,29 @@ class DubbingPipeline(
 
             currentCoroutineContext().ensureActive()
 
+            val mediaForDuration = ytMedia.videoFile ?: ytMedia.audioFile
             val inspectedDurationMs = if (ytMedia.durationMs > 0L) {
                 ytMedia.durationMs
             } else {
-                AudioExtractor.inspectVideo(context, Uri.fromFile(ytMedia.videoFile)).durationMs
+                AudioExtractor.inspectVideo(context, Uri.fromFile(mediaForDuration)).durationMs
             }
 
             return runCoreDubbing(
-                videoUri = Uri.fromFile(ytMedia.videoFile),
+                videoUri = ytMedia.videoFile?.let { Uri.fromFile(it) },
                 audioUri = Uri.fromFile(ytMedia.audioFile),
                 displayName = ytMedia.title,
                 sourceLanguage = sourceLanguage,
                 durationMs = inspectedDurationMs,
+                settings = settings,
+                cacheKey = cacheKey,
+                cachedEntry = cached,
                 jobTempDir = jobTempDir,
                 onStage = onStage,
                 onSegment = onSegment,
                 onSegmentsUpdated = onSegmentsUpdated
             )
         } finally {
+            ttsEngine.release()
             runCatching { jobTempDir.deleteRecursively() }
         }
     }
@@ -88,17 +118,19 @@ class DubbingPipeline(
     suspend fun dubLocalVideo(
         uri: Uri,
         displayName: String,
+        sizeBytes: Long?,
         sourceLanguage: SourceLanguage,
         durationMs: Long,
+        settings: AppSettings,
         onStage: (stage: PipelineStage, progress: Float, detail: String) -> Unit,
         onSegment: (TranscriptSegment) -> Unit,
         onSegmentsUpdated: (List<TranscriptSegment>) -> Unit
     ): SavedDubResult {
-        checkFreeDiskSpace(minFreeBytes = 150L * 1024L * 1024L)
+        checkFreeDiskSpace(minFreeBytes = 180L * 1024L * 1024L)
         val jobTempDir = createJobTempDir()
 
         try {
-            ensureHindiTtsReady(onStage)
+            ensureSelectedTtsModelReady(settings, onStage)
             currentCoroutineContext().ensureActive()
 
             val effectiveDur = if (durationMs > 0L) {
@@ -107,95 +139,144 @@ class DubbingPipeline(
                 AudioExtractor.inspectVideo(context, uri).durationMs
             }
 
+            val cacheKey = transcriptCache.keyForLocalFile(
+                displayName = displayName,
+                sizeBytes = sizeBytes,
+                durationMs = effectiveDur,
+                sourceLanguage = sourceLanguage
+            )
+            val cached = transcriptCache.get(cacheKey)
+
             return runCoreDubbing(
-                videoUri = uri,
+                videoUri = if (settings.outputMode == OutputMode.VIDEO_ATTACHED) uri else null,
                 audioUri = uri,
                 displayName = displayName,
                 sourceLanguage = sourceLanguage,
                 durationMs = effectiveDur,
+                settings = settings,
+                cacheKey = cacheKey,
+                cachedEntry = cached,
                 jobTempDir = jobTempDir,
                 onStage = onStage,
                 onSegment = onSegment,
                 onSegmentsUpdated = onSegmentsUpdated
             )
         } finally {
+            ttsEngine.release()
             runCatching { jobTempDir.deleteRecursively() }
         }
     }
 
-    private suspend fun ensureHindiTtsReady(
+    private suspend fun ensureSelectedTtsModelReady(
+        settings: AppSettings,
         onStage: (stage: PipelineStage, progress: Float, detail: String) -> Unit
     ) {
-        onStage(PipelineStage.SYNTHESIZING, 0f, "Checking Hindi voice on phone...")
-        when (val ttsCheck = ttsSynthesizer.initializeAndCheckHindi()) {
-            is TtsCheckResult.MissingHindiVoice -> throw MissingHindiTtsException()
-            is TtsCheckResult.Error -> throw IOException(ttsCheck.message)
-            is TtsCheckResult.Ready -> {
-                Log.i(TAG, "TTS check OK: ${ttsCheck.voiceLabel} (offline=${ttsCheck.isOffline})")
-            }
+        val modelId = settings.selectedTtsModel
+        if (ttsModelManager.isDownloaded(modelId)) return
+
+        onStage(PipelineStage.DOWNLOADING, 0f, "Downloading ${modelId.displayName} (${modelId.approxSizeLabel})...")
+        ttsModelManager.ensureModelDownloaded(modelId) { p, detail ->
+            onStage(PipelineStage.DOWNLOADING, p, detail)
         }
     }
 
     private suspend fun runCoreDubbing(
-        videoUri: Uri,
+        videoUri: Uri?,
         audioUri: Uri,
         displayName: String,
         sourceLanguage: SourceLanguage,
         durationMs: Long,
+        settings: AppSettings,
+        cacheKey: String,
+        cachedEntry: CachedTranscriptEntry?,
         jobTempDir: File,
         onStage: (stage: PipelineStage, progress: Float, detail: String) -> Unit,
         onSegment: (TranscriptSegment) -> Unit,
         onSegmentsUpdated: (List<TranscriptSegment>) -> Unit
     ): SavedDubResult {
         val clipsDir = File(jobTempDir, "tts_clips").apply { mkdirs() }
+        var usedCache = false
 
         try {
-            // 1. Listening (TinyASR with Silero VAD + word timestamps)
-            val rawSegments = transcriber.transcribeVideo(
-                uri = audioUri,
-                language = sourceLanguage,
-                durationMs = durationMs,
-                onStage = onStage,
-                onSegment = onSegment
-            )
+            val translatedSegments: List<TranscriptSegment> = if (cachedEntry != null && cachedEntry.segments.isNotEmpty()) {
+                usedCache = true
+                Log.i(TAG, "Cache HIT ($cacheKey): reusing ${cachedEntry.segments.size} translated segments")
+                onSegmentsUpdated(cachedEntry.segments)
+                onStage(
+                    PipelineStage.TRANSLATING,
+                    1f,
+                    "Reusing cached transcript & Hindi translation (${cachedEntry.segments.size} segments)..."
+                )
+                cachedEntry.segments
+            } else {
+                // Step 1: TinyASR speech-to-text with exact word timestamps
+                val rawSegments = transcriber.transcribeVideo(
+                    uri = audioUri,
+                    language = sourceLanguage,
+                    durationMs = durationMs,
+                    onStage = onStage,
+                    onSegment = onSegment
+                )
 
-            if (rawSegments.isEmpty()) {
-                throw IOException("No speech was detected in this video, so there is nothing to dub.")
+                if (rawSegments.isEmpty()) {
+                    throw IOException("No speech was detected in this video, so there is nothing to dub.")
+                }
+
+                // Merge tiny choppy fragments into flowing sentence-level segments
+                val mergedSegments = SegmentMerger.mergeShortSegments(rawSegments)
+                onSegmentsUpdated(mergedSegments)
+
+                currentCoroutineContext().ensureActive()
+
+                // Step 2: ML Kit translate each segment to Hindi (preserving timestamps)
+                onStage(PipelineStage.TRANSLATING, 0f, "Translating ${mergedSegments.size} segments to Hindi...")
+                val translated = translator.translateSegments(
+                    segments = mergedSegments,
+                    source = sourceLanguage,
+                    onProgress = { done, total, _ ->
+                        val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                        onStage(
+                            PipelineStage.TRANSLATING,
+                            frac,
+                            "Translating $done / $total segments to Hindi..."
+                        )
+                    }
+                )
+                onSegmentsUpdated(translated)
+
+                transcriptCache.put(
+                    CachedTranscriptEntry(
+                        key = cacheKey,
+                        durationMs = durationMs,
+                        title = displayName,
+                        segments = translated,
+                        createdAtMs = System.currentTimeMillis()
+                    )
+                )
+                translated
             }
 
             currentCoroutineContext().ensureActive()
 
-            // 2. Translating (ML Kit on-device, segment-by-segment preserving timestamps)
-            onStage(PipelineStage.TRANSLATING, 0f, "Translating ${rawSegments.size} segments to Hindi...")
-            val translatedSegments = translator.translateSegments(
-                segments = rawSegments,
-                source = sourceLanguage,
-                onProgress = { done, total, _ ->
-                    val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
-                    onStage(
-                        PipelineStage.TRANSLATING,
-                        frac,
-                        "Translating $done / $total segments to Hindi..."
-                    )
-                }
-            )
-            onSegmentsUpdated(translatedSegments)
-
-            currentCoroutineContext().ensureActive()
-
-            // 3. Creating Hindi voice (Android TTS synthesizeToFile per segment)
+            // Step 3: Neural Hindi TTS via sherpa-onnx v2.0.4 (single reused OfflineTts instance)
+            val modelId = settings.selectedTtsModel
+            val speakerId = settings.activeSpeakerId()
             val clips = ArrayList<DubClipInput>(translatedSegments.size)
+
+            onStage(PipelineStage.SYNTHESIZING, 0f, "Loading ${modelId.shortName} Hindi voice...")
             for ((i, seg) in translatedSegments.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val hindiText = (seg.translatedText ?: seg.text).trim()
                 if (hindiText.isEmpty()) continue
 
                 val outFile = File(clipsDir, "seg_${seg.index}.wav")
-                val initialRate = TimelineMath.estimateInitialTtsRate(hindiText, seg.durationMs)
-                val ok = ttsSynthesizer.synthesizeToWav(
-                    text = hindiText,
-                    outputFile = outFile,
-                    speechRate = initialRate
+                val modelSpeed = TimelineMath.estimateInitialModelSpeed(hindiText, seg.durationMs)
+                val ok = ttsEngine.synthesizeToWav(
+                    modelId = modelId,
+                    speakerId = speakerId,
+                    rawHindiText = hindiText,
+                    speed = modelSpeed,
+                    outputFile = outFile
                 )
                 if (ok) {
                     clips.add(
@@ -215,44 +296,67 @@ class DubbingPipeline(
                 onStage(
                     PipelineStage.SYNTHESIZING,
                     frac,
-                    "Creating Hindi voice ${i + 1} / ${translatedSegments.size}..."
+                    "${modelId.shortName} voice • ${i + 1} / ${translatedSegments.size} segments"
                 )
             }
 
             if (clips.isEmpty()) {
-                throw IOException("Hindi Text-to-Speech could not generate audio clips. Check TTS settings.")
+                throw IOException("${modelId.displayName} could not synthesize audio for these segments.")
             }
 
             currentCoroutineContext().ensureActive()
 
-            // 4. Time-fit (WSOLA 0.7x-1.4x), place on silent exact-duration track, AAC encode, mux, save
+            // Step 4: Smooth timeline assembly + export (Audio-Only or Video Attached)
             val effectiveDurationMs = durationMs.coerceAtLeast(
                 translatedSegments.maxOfOrNull { it.endMs } ?: 1000L
             )
             val muxResult = withContext(Dispatchers.IO) {
-                VideoMuxerEngine.muxDubbedVideoAndSaveToGallery(
-                    context = context,
-                    sourceVideoUri = videoUri,
-                    sourceDisplayName = displayName,
-                    totalDurationMs = effectiveDurationMs,
-                    clips = clips,
-                    tempDir = jobTempDir,
-                    onProgress = { p, detail ->
-                        onStage(PipelineStage.BUILDING, p, detail)
-                    }
-                )
+                if (settings.outputMode == OutputMode.AUDIO_ONLY || videoUri == null) {
+                    AudioOnlyExporter.exportDubbedAudio(
+                        context = context,
+                        sourceDisplayName = displayName,
+                        totalDurationMs = effectiveDurationMs,
+                        clips = clips,
+                        audioFormat = settings.audioFormat,
+                        customFolderUri = settings.saveFolderUri,
+                        customFolderLabel = settings.saveFolderLabel,
+                        tempDir = jobTempDir,
+                        onProgress = { p, detail ->
+                            onStage(PipelineStage.BUILDING, p, detail)
+                        }
+                    )
+                } else {
+                    VideoMuxerEngine.muxDubbedVideoAndSaveToGallery(
+                        context = context,
+                        sourceVideoUri = videoUri,
+                        sourceDisplayName = displayName,
+                        totalDurationMs = effectiveDurationMs,
+                        clips = clips,
+                        customFolderUri = settings.saveFolderUri,
+                        customFolderLabel = settings.saveFolderLabel,
+                        tempDir = jobTempDir,
+                        onProgress = { p, detail ->
+                            onStage(PipelineStage.BUILDING, p, detail)
+                        }
+                    )
+                }
             }
 
-            onStage(PipelineStage.SAVED, 1f, "Saved to Movies/HindiDub/${muxResult.displayName}")
+            onStage(PipelineStage.SAVED, 1f, "Saved to ${muxResult.folderDisplay}/${muxResult.displayName}")
 
             return SavedDubResult(
                 galleryUriString = muxResult.galleryUri.toString(),
                 fileName = muxResult.displayName,
+                folderDisplay = muxResult.folderDisplay,
+                mimeType = muxResult.mimeType,
+                isAudioOnly = muxResult.isAudioOnly,
                 durationMs = muxResult.durationMs,
                 sizeBytes = muxResult.sizeBytes,
                 segmentCount = translatedSegments.size,
                 placedClips = muxResult.placedClips,
-                truncatedClips = muxResult.truncatedClips
+                truncatedClips = muxResult.truncatedClips,
+                modelUsed = modelId.shortName,
+                usedCache = usedCache
             )
         } catch (e: CancellationException) {
             throw e
@@ -276,7 +380,6 @@ class DubbingPipeline(
         } catch (e: IOException) {
             throw e
         } catch (_: Exception) {
-            // Best-effort check
         }
     }
 

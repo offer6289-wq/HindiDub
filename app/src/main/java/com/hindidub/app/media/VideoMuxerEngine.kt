@@ -1,6 +1,5 @@
 package com.hindidub.app.media
 
-import android.content.ContentValues
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -8,11 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
-import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.util.Log
 import com.hindidub.app.dub.ClipPlacementReport
 import com.hindidub.app.dub.DubClipInput
@@ -21,18 +16,16 @@ import com.hindidub.app.dub.TimelineTrackAssembler
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 data class MuxResult(
     val galleryUri: Uri,
     val displayName: String,
+    val folderDisplay: String,
+    val mimeType: String,
+    val isAudioOnly: Boolean,
     val durationMs: Long,
     val sizeBytes: Long,
     val placedClips: Int,
@@ -42,7 +35,8 @@ data class MuxResult(
 /**
  * Encodes the timeline-synced Hindi dub track (44.1 kHz mono PCM -> AAC-LC) via MediaCodec,
  * copies the original video track untouched via MediaExtractor/MediaMuxer (preserving quality,
- * resolution, FPS, and rotation), and saves the resulting MP4 into `Movies/HindiDub`.
+ * resolution, FPS, and rotation), and saves via [OutputSaver] to the chosen SAF folder or
+ * `Movies/HindiDub`.
  */
 object VideoMuxerEngine {
     private const val TAG = "VideoMuxerEngine"
@@ -65,20 +59,19 @@ object VideoMuxerEngine {
         sourceDisplayName: String,
         totalDurationMs: Long,
         clips: List<DubClipInput>,
+        customFolderUri: String?,
+        customFolderLabel: String?,
         tempDir: File,
         onProgress: (Float, String) -> Unit
     ): MuxResult {
         tempDir.mkdirs()
         val tempOutFile = File(tempDir, "dubbed_output_${System.currentTimeMillis()}.mp4")
-        val aacTempFile = File(tempDir, "dubbed_audio_${System.currentTimeMillis()}.aac")
+        val aacTempFile = File(tempDir, "dubbed_audio_${System.currentTimeMillis()}.m4a")
 
         var placedCount = 0
         var truncatedCount = 0
 
         try {
-            // 1) Stream timeline-placed Hindi dub PCM16 straight into an AAC MediaCodec encoder
-            //    and write ADTS AAC frames? Better: encode straight into a temp M4A audio-only MP4
-            //    with MediaMuxer so we don't have to synthesize ADTS headers manually!
             onProgress(0.05f, "Fitting Hindi clips to original timestamps...")
             encodeDubbedTrackToM4a(
                 clips = clips,
@@ -95,7 +88,6 @@ object VideoMuxerEngine {
 
             currentCoroutineContext().ensureActive()
 
-            // 2) Copy original video track + new AAC dubbed audio track into final MP4
             onProgress(0.60f, "Muxing original video with Hindi audio...")
             val rotation = readVideoRotation(context, sourceVideoUri)
             muxVideoAndAudio(
@@ -112,18 +104,28 @@ object VideoMuxerEngine {
 
             currentCoroutineContext().ensureActive()
 
-            // 3) Save into Movies/HindiDub via MediaStore
-            onProgress(0.92f, "Saving to Gallery (Movies/HindiDub)...")
-            val outName = buildOutputFileName(sourceDisplayName)
-            val galleryUri = saveMp4ToGallery(context, tempOutFile, outName)
+            onProgress(0.92f, "Saving video file...")
+            val saved = OutputSaver.saveOutputFile(
+                context = context,
+                srcFile = tempOutFile,
+                sourceDisplayName = sourceDisplayName,
+                extension = "mp4",
+                mimeType = "video/mp4",
+                isVideo = true,
+                customFolderUri = customFolderUri,
+                customFolderLabel = customFolderLabel
+            )
             val sizeBytes = tempOutFile.length()
 
-            onProgress(1.0f, "Saved to Movies/HindiDub/$outName")
-            Log.i(TAG, "Saved dubbed video: $outName ($sizeBytes bytes, $placedCount clips, $truncatedCount trimmed)")
+            onProgress(1.0f, "Saved to ${saved.folderDisplay}/${saved.finalFileName}")
+            Log.i(TAG, "Saved dubbed video: ${saved.finalFileName} ($sizeBytes bytes, $placedCount clips, $truncatedCount trimmed)")
 
             return MuxResult(
-                galleryUri = galleryUri,
-                displayName = outName,
+                galleryUri = saved.uri,
+                displayName = saved.finalFileName,
+                folderDisplay = saved.folderDisplay,
+                mimeType = saved.mimeType,
+                isAudioOnly = false,
                 durationMs = totalDurationMs,
                 sizeBytes = sizeBytes,
                 placedClips = placedCount,
@@ -135,7 +137,7 @@ object VideoMuxerEngine {
         }
     }
 
-    private suspend fun encodeDubbedTrackToM4a(
+    internal suspend fun encodeDubbedTrackToM4a(
         clips: List<DubClipInput>,
         totalDurationMs: Long,
         outM4aFile: File,
@@ -245,7 +247,6 @@ object VideoMuxerEngine {
 
             currentCoroutineContext().ensureActive()
 
-            // Signal end-of-stream to AAC encoder
             var eosQueued = false
             while (!eosQueued) {
                 val inIndex = encoder.dequeueInputBuffer(TIMEOUT_US)
@@ -306,7 +307,7 @@ object VideoMuxerEngine {
 
             val videoMime = videoFormat.getString(MediaFormat.KEY_MIME) ?: ""
             if (videoMime !in MP4_VIDEO_MIMES) {
-                throw IOException("Unsupported video codec ($videoMime) for MP4 export. Please use an H.264/H.265 MP4 video.")
+                throw IOException("Unsupported video codec ($videoMime) for MP4 export. Switch to Audio Only mode or use an H.264/H.265 MP4 video.")
             }
 
             var srcAudioTrack = -1
@@ -340,7 +341,6 @@ object VideoMuxerEngine {
             val info = MediaCodec.BufferInfo()
             val totalUs = (totalDurationMs * 1000L).coerceAtLeast(1L)
 
-            // Copy video samples untouched
             while (true) {
                 currentCoroutineContext().ensureActive()
                 buffer.clear()
@@ -355,7 +355,6 @@ object VideoMuxerEngine {
                 onProgress(((info.presentationTimeUs.toFloat() / totalUs.toFloat()) * 0.7f).coerceIn(0f, 0.7f))
             }
 
-            // Copy dubbed AAC audio samples untouched
             while (true) {
                 currentCoroutineContext().ensureActive()
                 buffer.clear()
@@ -399,66 +398,6 @@ object VideoMuxerEngine {
             0
         } finally {
             try { retriever.release() } catch (_: Exception) {}
-        }
-    }
-
-    private fun buildOutputFileName(sourceDisplayName: String): String {
-        val base = sourceDisplayName
-            .substringBeforeLast('.')
-            .replace(Regex("[^A-Za-z0-9_-]+"), "_")
-            .trim('_')
-            .take(40)
-            .ifEmpty { "video" }
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        return "HindiDub_${base}_${stamp}.mp4"
-    }
-
-    private fun saveMp4ToGallery(context: Context, srcMp4: File, fileName: String): Uri {
-        val resolver = context.contentResolver
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/HindiDub")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IOException("Could not create gallery entry in Movies/HindiDub.")
-            try {
-                resolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(srcMp4).use { input ->
-                        input.copyTo(out, 64 * 1024)
-                    }
-                    out.flush()
-                } ?: throw IOException("Could not open gallery output stream.")
-                val done = ContentValues().apply {
-                    put(MediaStore.Video.Media.IS_PENDING, 0)
-                }
-                resolver.update(uri, done, null, null)
-                return uri
-            } catch (e: Exception) {
-                resolver.delete(uri, null, null)
-                throw e
-            }
-        } else {
-            val dir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                "HindiDub"
-            ).apply { mkdirs() }
-            val dest = File(dir, fileName)
-            FileInputStream(srcMp4).use { input ->
-                FileOutputStream(dest).use { out ->
-                    input.copyTo(out, 64 * 1024)
-                    out.flush()
-                }
-            }
-            MediaScannerConnection.scanFile(
-                context,
-                arrayOf(dest.absolutePath),
-                arrayOf("video/mp4"),
-                null
-            )
-            return Uri.fromFile(dest)
         }
     }
 }

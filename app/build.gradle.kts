@@ -13,8 +13,9 @@ android {
         applicationId = "com.hindidub.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.0"
+        // Existing v1.0.0 release in this repo used versionCode = 4; bump to 5 so 1.1.0 installs as an update over both v0.1.0 (1) and v1.0.0 (4).
+        versionCode = 5
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -70,7 +71,14 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/INDEX.LIST",
+                "META-INF/DEPENDENCIES"
+            )
+        }
+        jniLibs {
+            pickFirsts += setOf("**/libc++_shared.so")
         }
     }
 
@@ -94,13 +102,21 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // On-device translation (Phase 2) - free, offline after model download
+    // On-device translation - free, offline after model download
     implementation("com.google.mlkit:translate:17.0.3")
 
-    // YouTube stream extraction (Phase 3) - pure Java v0.26.5 compatible with Kotlin 2.0
+    // YouTube stream extraction - pure Java v0.26.5 compatible with Kotlin 2.0
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+
+    // Neural Hindi TTS runtime (sherpa-onnx v2.0.4) + Hindi pre-phonemizer (Piper & Kokoro)
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))
+    implementation("com.github.csukuangfj.piper-phonemize:piper-phonemize:v1.6.1")
+
+    // Streaming .tar.bz2 extraction for downloaded TTS model archives
+    implementation("org.apache.commons:commons-compress:1.27.1")
 
     // Unit tests
     testImplementation("junit:junit:4.13.2")

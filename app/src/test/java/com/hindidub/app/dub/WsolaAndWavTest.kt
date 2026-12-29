@@ -11,26 +11,20 @@ import kotlin.math.sin
 class WsolaAndWavTest {
 
     @Test
-    fun wsola_speedUp1_4xProducesShorterClipWithSimilarAmplitude() {
+    fun wsola_gentleSpeedUp1_18xProducesShorterClipWithPreservedAmplitude() {
         val sr = 24_000
-        val input = FloatArray(sr) { i ->
-            0.5f * sin(2.0 * PI * 220.0 * i / sr).toFloat()
-        }
-        val out = WsolaTimeStretcher.stretch(input, sr, speedFactor = 1.4f)
-        val expected = (sr / 1.4f).toDouble()
-        assertEquals(expected, out.size.toDouble(), sr * 0.04)
+        val input = FloatArray(sr) { i -> 0.5f * sin(2.0 * PI * 220.0 * i / sr).toFloat() }
+        val out = WsolaTimeStretcher.stretch(input, sr, speedFactor = 1.18f)
+        assertEquals((sr / 1.18f).toDouble(), out.size.toDouble(), sr * 0.04)
         assertTrue(out.maxOf { abs(it) } > 0.35f)
     }
 
     @Test
-    fun wsola_slowDown0_7xProducesLongerClipWithSimilarAmplitude() {
+    fun wsola_gentleSlowDown0_88xProducesLongerClipWithPreservedAmplitude() {
         val sr = 24_000
-        val input = FloatArray(sr) { i ->
-            0.5f * sin(2.0 * PI * 220.0 * i / sr).toFloat()
-        }
-        val out = WsolaTimeStretcher.stretch(input, sr, speedFactor = 0.7f)
-        val expected = (sr / 0.7f).toDouble()
-        assertEquals(expected, out.size.toDouble(), sr * 0.05)
+        val input = FloatArray(sr) { i -> 0.5f * sin(2.0 * PI * 220.0 * i / sr).toFloat() }
+        val out = WsolaTimeStretcher.stretch(input, sr, speedFactor = 0.88f)
+        assertEquals((sr / 0.88f).toDouble(), out.size.toDouble(), sr * 0.04)
         assertTrue(out.maxOf { abs(it) } > 0.35f)
     }
 
@@ -39,11 +33,8 @@ class WsolaAndWavTest {
         val tmp = File.createTempFile("hindidub_wav_test_", ".wav")
         try {
             val sr = 24_000
-            val samples = FloatArray(sr / 2) { i ->
-                0.6f * sin(2.0 * PI * 300.0 * i / sr).toFloat()
-            }
+            val samples = FloatArray(sr / 2) { i -> 0.6f * sin(2.0 * PI * 300.0 * i / sr).toFloat() }
             WavFileCodec.writeMono16BitWav(tmp, samples, sr)
-
             val decoded = WavFileCodec.readAsMonoFloat(tmp, targetSampleRate = 44_100)
             assertEquals(44_100, decoded.sampleRate)
             assertEquals(22_050.0, decoded.samples.size.toDouble(), 10.0)

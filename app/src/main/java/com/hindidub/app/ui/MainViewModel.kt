@@ -4,13 +4,13 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hindidub.app.asr.ModelManager
 import com.hindidub.app.audio.AudioExtractor
-import com.hindidub.app.dub.DubbingPipeline
-import com.hindidub.app.dub.HindiTtsSynthesizer
-import com.hindidub.app.dub.TtsCheckResult
+import com.hindidub.app.cache.CacheStats
+import com.hindidub.app.cache.TranscriptCache
 import com.hindidub.app.model.ModelDownloadItem
 import com.hindidub.app.model.ModelSetupState
 import com.hindidub.app.model.PipelineStage
@@ -20,7 +20,14 @@ import com.hindidub.app.model.TranscriptSegment
 import com.hindidub.app.model.VideoMetadata
 import com.hindidub.app.service.DubbingForegroundService
 import com.hindidub.app.service.DubbingSessionBus
+import com.hindidub.app.settings.AppSettings
+import com.hindidub.app.settings.AudioOutputFormat
+import com.hindidub.app.settings.OutputMode
+import com.hindidub.app.settings.SettingsStore
+import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.translate.HindiTranslator
+import com.hindidub.app.tts.TtsModelManager
+import com.hindidub.app.tts.TtsModelStatus
 import com.hindidub.app.youtube.YouTubeUrlHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,11 +45,14 @@ enum class InputSourceMode {
 }
 
 data class MainUiState(
+    val showSettingsScreen: Boolean = false,
     val inputMode: InputSourceMode = InputSourceMode.LOCAL_FILE,
     val youtubeUrl: String = "",
     val selectedLanguage: SourceLanguage = SourceLanguage.ENGLISH,
     val modelSetupState: ModelSetupState = ModelSetupState.Checking,
-    val ttsStatus: TtsCheckResult? = null,
+    val appSettings: AppSettings = AppSettings(),
+    val ttsModelStatuses: Map<TtsModelId, TtsModelStatus> = emptyMap(),
+    val cacheStats: CacheStats = CacheStats(0, 0L),
     val selectedVideo: VideoMetadata? = null,
     val pipelineStage: PipelineStage = PipelineStage.IDLE,
     val progress: Float = 0f,
@@ -51,7 +61,6 @@ data class MainUiState(
     val savedResult: SavedDubResult? = null,
     val isServiceRunning: Boolean = false,
     val errorMessage: String? = null,
-    val errorNeedsTtsSettings: Boolean = false,
     val expandedSegmentIds: Set<Int> = emptySet(),
     val showLimitsDialog: Boolean = false
 ) {
@@ -64,18 +73,18 @@ data class MainUiState(
             pipelineStage == PipelineStage.BUILDING ||
             pipelineStage == PipelineStage.DOWNLOADING
 
-    val isModelsReady: Boolean
+    val isAsrModelsReady: Boolean
         get() = modelSetupState is ModelSetupState.Ready &&
             (modelSetupState as ModelSetupState.Ready).language == selectedLanguage
 
-    val isMissingHindiTts: Boolean
-        get() = ttsStatus is TtsCheckResult.MissingHindiVoice
+    val isSelectedTtsDownloaded: Boolean
+        get() = ttsModelStatuses[appSettings.selectedTtsModel] is TtsModelStatus.Downloaded
 
     val isYouTubeUrlValid: Boolean
         get() = YouTubeUrlHelper.isValidYouTubeUrl(youtubeUrl)
 
     val canStartDubbing: Boolean
-        get() = isModelsReady && !isBusy && when (inputMode) {
+        get() = isAsrModelsReady && !isBusy && when (inputMode) {
             InputSourceMode.LOCAL_FILE -> selectedVideo != null && selectedVideo.hasAudioTrack
             InputSourceMode.YOUTUBE_URL -> isYouTubeUrlValid
         }
@@ -89,31 +98,55 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val modelManager = ModelManager(application.applicationContext)
+    private val appContext = application.applicationContext
+    private val settingsStore = SettingsStore(appContext)
+    private val asrModelManager = ModelManager(appContext)
     private val translator = HindiTranslator()
-    private val ttsSynthesizer = HindiTtsSynthesizer(application.applicationContext)
+    private val ttsModelManager = TtsModelManager(appContext)
+    private val transcriptCache = TranscriptCache(appContext)
 
-    private val _uiState = MutableStateFlow(MainUiState())
+    private val _uiState = MutableStateFlow(
+        MainUiState(
+            appSettings = settingsStore.settings.value,
+            ttsModelStatuses = ttsModelManager.statuses.value,
+            cacheStats = transcriptCache.stats()
+        )
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    private var downloadJob: Job? = null
+    private var asrDownloadJob: Job? = null
+    private val ttsDownloadJobs = mutableMapOf<TtsModelId, Job>()
 
     init {
-        // Clean orphaned temp dirs from any prior killed run
-        viewModelScope.launch(Dispatchers.IO) {
-            if (!DubbingSessionBus.state.value.isRunning) {
-                DubbingPipeline.cleanupStaleTempDirs(application.applicationContext)
+        observeSettings()
+        observeTtsModelStatuses()
+        observeServiceBus()
+        ensureAsrModelsReady(SourceLanguage.ENGLISH)
+    }
+
+    private fun observeSettings() {
+        viewModelScope.launch {
+            settingsStore.settings.collect { s ->
+                _uiState.update { it.copy(appSettings = s) }
             }
         }
-        observeServiceBus()
-        ensureModelsReady(SourceLanguage.ENGLISH)
-        checkHindiTts()
+    }
+
+    private fun observeTtsModelStatuses() {
+        viewModelScope.launch {
+            ttsModelManager.statuses.collect { statuses ->
+                _uiState.update { it.copy(ttsModelStatuses = statuses) }
+            }
+        }
     }
 
     private fun observeServiceBus() {
         viewModelScope.launch {
             DubbingSessionBus.state.collect { snap ->
                 _uiState.update { current ->
+                    val newStats = if (snap.stage == PipelineStage.SAVED && !snap.isRunning) {
+                        transcriptCache.stats()
+                    } else current.cacheStats
                     current.copy(
                         isServiceRunning = snap.isRunning,
                         pipelineStage = snap.stage,
@@ -121,77 +154,137 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         statusDetail = snap.statusDetail,
                         segments = snap.segments,
                         savedResult = snap.savedResult,
+                        cacheStats = newStats,
                         errorMessage = when {
                             snap.errorMessage != null -> snap.errorMessage
                             snap.isRunning || snap.stage == PipelineStage.SAVED -> null
                             else -> current.errorMessage
-                        },
-                        errorNeedsTtsSettings = snap.errorNeedsTtsSettings
+                        }
                     )
+                }
+                if (snap.stage == PipelineStage.SAVED || snap.stage == PipelineStage.DOWNLOADING) {
+                    ttsModelManager.refreshStatuses()
                 }
             }
         }
     }
 
-    fun checkHindiTts() {
-        viewModelScope.launch {
-            val result = ttsSynthesizer.initializeAndCheckHindi()
-            _uiState.update { state ->
-                state.copy(
-                    ttsStatus = result,
-                    errorNeedsTtsSettings = if (result is TtsCheckResult.Ready) false else state.errorNeedsTtsSettings,
-                    errorMessage = if (result is TtsCheckResult.Ready && state.errorNeedsTtsSettings) null else state.errorMessage
-                )
+    fun openSettings() {
+        ttsModelManager.refreshStatuses()
+        _uiState.update {
+            it.copy(
+                showSettingsScreen = true,
+                cacheStats = transcriptCache.stats()
+            )
+        }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(showSettingsScreen = false) }
+    }
+
+    // --- Settings actions ---
+    fun selectTtsModel(model: TtsModelId) {
+        settingsStore.setTtsModel(model)
+    }
+
+    fun selectKokoroSpeaker(sid: Int) {
+        settingsStore.setKokoroSpeakerId(sid)
+    }
+
+    fun selectSupertonicSpeaker(sid: Int) {
+        settingsStore.setSupertonicSpeakerId(sid)
+    }
+
+    fun selectOutputMode(mode: OutputMode) {
+        settingsStore.setOutputMode(mode)
+    }
+
+    fun selectAudioFormat(format: AudioOutputFormat) {
+        settingsStore.setAudioFormat(format)
+    }
+
+    fun onSaveFolderPicked(uri: Uri) {
+        try {
+            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            appContext.contentResolver.takePersistableUriPermission(uri, takeFlags)
+            val label = DocumentFile.fromTreeUri(appContext, uri)?.name ?: uri.lastPathSegment ?: "Custom folder"
+            settingsStore.setSaveFolder(uri.toString(), label)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed persisting folder permission", e)
+            _uiState.update {
+                it.copy(errorMessage = "Could not gain write access to that folder. Try choosing another folder.")
             }
         }
     }
 
-    fun openTtsSettings() {
-        HindiTtsSynthesizer.openTtsSettings(getApplication())
+    fun resetSaveFolder() {
+        settingsStore.setSaveFolder(null, null)
     }
 
+    fun downloadTtsModel(id: TtsModelId) {
+        if (ttsDownloadJobs[id]?.isActive == true) return
+        ttsDownloadJobs[id] = viewModelScope.launch {
+            try {
+                ttsModelManager.ensureModelDownloaded(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "TTS model download failed for ${id.id}: ${e.message}")
+            }
+        }
+    }
+
+    fun downloadAllTtsModels() {
+        TtsModelId.entries.forEach { id ->
+            if (!ttsModelManager.isDownloaded(id)) {
+                downloadTtsModel(id)
+            }
+        }
+    }
+
+    fun cancelTtsDownload(id: TtsModelId) {
+        ttsDownloadJobs.remove(id)?.cancel()
+    }
+
+    fun deleteTtsModel(id: TtsModelId) {
+        cancelTtsDownload(id)
+        ttsModelManager.deleteModel(id)
+    }
+
+    fun clearTranscriptCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            transcriptCache.clearAll()
+            val stats = transcriptCache.stats()
+            _uiState.update { it.copy(cacheStats = stats) }
+        }
+    }
+
+    // --- Input & Dubbing ---
     fun setInputMode(mode: InputSourceMode) {
         if (_uiState.value.isBusy) return
-        _uiState.update {
-            it.copy(
-                inputMode = mode,
-                errorMessage = null,
-                errorNeedsTtsSettings = false
-            )
-        }
+        _uiState.update { it.copy(inputMode = mode, errorMessage = null) }
     }
 
     fun updateYouTubeUrl(url: String) {
-        _uiState.update {
-            it.copy(
-                youtubeUrl = url,
-                errorMessage = null
-            )
-        }
+        _uiState.update { it.copy(youtubeUrl = url, errorMessage = null) }
     }
 
     fun selectLanguage(language: SourceLanguage) {
         if (_uiState.value.isBusy) return
-        if (language == _uiState.value.selectedLanguage && _uiState.value.isModelsReady) return
-
-        _uiState.update {
-            it.copy(
-                selectedLanguage = language,
-                errorMessage = null,
-                errorNeedsTtsSettings = false
-            )
-        }
-        ensureModelsReady(language)
+        if (language == _uiState.value.selectedLanguage && _uiState.value.isAsrModelsReady) return
+        _uiState.update { it.copy(selectedLanguage = language, errorMessage = null) }
+        ensureAsrModelsReady(language)
     }
 
-    fun retryModelDownload() {
-        ensureModelsReady(_uiState.value.selectedLanguage)
+    fun retryAsrModelDownload() {
+        ensureAsrModelsReady(_uiState.value.selectedLanguage)
     }
 
-    private fun ensureModelsReady(language: SourceLanguage) {
-        downloadJob?.cancel()
-        downloadJob = viewModelScope.launch {
-            val asrReady = modelManager.areModelsReady(language)
+    private fun ensureAsrModelsReady(language: SourceLanguage) {
+        asrDownloadJob?.cancel()
+        asrDownloadJob = viewModelScope.launch {
+            val asrReady = asrModelManager.areModelsReady(language)
             val translateReady = translator.isModelReady(language)
             if (asrReady && translateReady) {
                 _uiState.update { it.copy(modelSetupState = ModelSetupState.Ready(language)) }
@@ -200,10 +293,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             _uiState.update {
                 it.copy(
-                    modelSetupState = ModelSetupState.Downloading(
-                        items = emptyList(),
-                        currentLabel = "Preparing offline models..."
-                    ),
+                    modelSetupState = ModelSetupState.Downloading(emptyList(), "Preparing speech & translation models..."),
                     errorMessage = null
                 )
             }
@@ -218,58 +308,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             try {
                 if (!asrReady) {
-                    modelManager.ensureModelsDownloaded(language) { items, label ->
+                    asrModelManager.ensureModelsDownloaded(language) { items, label ->
                         currentAsrItems = items
-                        val allItems = if (language == SourceLanguage.HINDI) {
-                            items
-                        } else {
-                            items + ModelDownloadItem(
-                                fileName = translateItemName,
-                                displayName = translateDisplayName,
-                                isDone = translateReady
-                            )
+                        val allItems = if (language == SourceLanguage.HINDI) items else {
+                            items + ModelDownloadItem(translateItemName, translateDisplayName, isDone = translateReady)
                         }
                         _uiState.update {
-                            it.copy(
-                                modelSetupState = ModelSetupState.Downloading(
-                                    items = allItems,
-                                    currentLabel = label
-                                )
-                            )
+                            it.copy(modelSetupState = ModelSetupState.Downloading(allItems, label))
                         }
                     }
                 }
-
                 if (!translateReady && language != SourceLanguage.HINDI) {
-                    val downloadingTranslate = currentAsrItems.map { it.copy(isDone = true) } +
-                        ModelDownloadItem(
-                            fileName = translateItemName,
-                            displayName = translateDisplayName,
-                            isIndeterminate = true,
-                            isDone = false
-                        )
+                    val items = currentAsrItems.map { it.copy(isDone = true) } +
+                        ModelDownloadItem(translateItemName, translateDisplayName, isIndeterminate = true)
                     _uiState.update {
-                        it.copy(
-                            modelSetupState = ModelSetupState.Downloading(
-                                items = downloadingTranslate,
-                                currentLabel = "Downloading $translateDisplayName..."
-                            )
-                        )
+                        it.copy(modelSetupState = ModelSetupState.Downloading(items, "Downloading $translateDisplayName..."))
                     }
                     translator.ensureModelDownloaded(language)
                 }
-
-                _uiState.update {
-                    it.copy(modelSetupState = ModelSetupState.Ready(language))
-                }
+                _uiState.update { it.copy(modelSetupState = ModelSetupState.Ready(language)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Model download failed", e)
+                Log.e(TAG, "ASR/Translate model download failed", e)
                 _uiState.update {
                     it.copy(
                         modelSetupState = ModelSetupState.Error(
-                            message = e.message ?: "Could not download offline models. Check your internet and tap Retry.",
+                            message = e.message ?: "Could not download offline models. Check internet and tap Retry.",
                             detail = "${language.displayName} pack + Hindi translation"
                         )
                     )
@@ -279,20 +344,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onVideoSelected(uri: Uri) {
-        val ctx = getApplication<Application>().applicationContext
         try {
-            ctx.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            appContext.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         } catch (_: SecurityException) {
-            // Temporary read grant is fine
         }
 
         viewModelScope.launch {
             try {
                 val metadata = withContext(Dispatchers.IO) {
-                    AudioExtractor.inspectVideo(ctx, uri)
+                    AudioExtractor.inspectVideo(appContext, uri)
                 }
                 DubbingSessionBus.clearForNewSource()
                 _uiState.update {
@@ -302,16 +364,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         expandedSegmentIds = emptySet(),
                         errorMessage = if (!metadata.hasAudioTrack) {
                             "This video does not contain an audio track to dub."
-                        } else null,
-                        errorNeedsTtsSettings = false
+                        } else null
                     )
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to inspect selected video", e)
+                Log.e(TAG, "Failed inspecting selected video", e)
                 _uiState.update {
-                    it.copy(
-                        errorMessage = "Could not open that video file. Try selecting a standard MP4/MOV video."
-                    )
+                    it.copy(errorMessage = "Could not open that video file. Try selecting a standard MP4/MOV video.")
                 }
             }
         }
@@ -321,36 +380,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (!state.canStartDubbing) {
             if (state.inputMode == InputSourceMode.YOUTUBE_URL && !state.isYouTubeUrlValid) {
-                _uiState.update {
-                    it.copy(errorMessage = "Please paste a valid YouTube video URL.")
-                }
+                _uiState.update { it.copy(errorMessage = "Please paste a valid YouTube video URL.") }
             }
             return
         }
 
-        val ctx = getApplication<Application>().applicationContext
-        _uiState.update {
-            it.copy(
-                errorMessage = null,
-                errorNeedsTtsSettings = false,
-                expandedSegmentIds = emptySet()
-            )
-        }
+        _uiState.update { it.copy(errorMessage = null, expandedSegmentIds = emptySet()) }
 
         when (state.inputMode) {
             InputSourceMode.LOCAL_FILE -> {
                 val video = state.selectedVideo ?: return
                 DubbingForegroundService.startLocalDub(
-                    context = ctx,
+                    context = appContext,
                     videoUri = Uri.parse(video.uriString),
                     displayName = video.displayName,
+                    sizeBytes = video.sizeBytes,
                     language = state.selectedLanguage,
                     durationMs = video.durationMs
                 )
             }
             InputSourceMode.YOUTUBE_URL -> {
                 DubbingForegroundService.startYouTubeDub(
-                    context = ctx,
+                    context = appContext,
                     youtubeUrl = state.youtubeUrl.trim(),
                     language = state.selectedLanguage
                 )
@@ -359,44 +410,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelDubbing() {
-        DubbingForegroundService.cancel(getApplication())
+        DubbingForegroundService.cancel(appContext)
     }
 
-    fun openSavedVideo(result: SavedDubResult) {
-        val ctx = getApplication<Application>()
+    fun openSavedResult(result: SavedDubResult) {
         val uri = Uri.parse(result.galleryUriString)
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "video/mp4")
+            setDataAndType(uri, result.mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            ctx.startActivity(Intent.createChooser(intent, "Open dubbed video"))
+            appContext.startActivity(Intent.createChooser(intent, "Open dubbed file"))
         } catch (e: Exception) {
-            Log.w(TAG, "No video player found", e)
-            _uiState.update {
-                it.copy(errorMessage = "No video player app found to open this file.")
-            }
+            Log.w(TAG, "No app to open ${result.mimeType}", e)
+            _uiState.update { it.copy(errorMessage = "No app found on your phone to open this file.") }
         }
     }
 
-    fun shareSavedVideo(result: SavedDubResult) {
-        val ctx = getApplication<Application>()
+    fun shareSavedResult(result: SavedDubResult) {
         val uri = Uri.parse(result.galleryUriString)
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "video/mp4"
+            type = result.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(intent, "Share HindiDub video").apply {
+        val chooser = Intent.createChooser(intent, "Share HindiDub output").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            ctx.startActivity(chooser)
+            appContext.startActivity(chooser)
         } catch (e: Exception) {
             Log.w(TAG, "Share failed", e)
-            _uiState.update {
-                it.copy(errorMessage = "Could not open share sheet on this device.")
-            }
+            _uiState.update { it.copy(errorMessage = "Could not open share sheet on this device.") }
         }
     }
 
@@ -410,7 +455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissError() {
         DubbingSessionBus.clearError()
-        _uiState.update { it.copy(errorMessage = null, errorNeedsTtsSettings = false) }
+        _uiState.update { it.copy(errorMessage = null) }
     }
 
     fun setLimitsDialogVisible(visible: Boolean) {
@@ -419,9 +464,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        downloadJob?.cancel()
+        asrDownloadJob?.cancel()
+        ttsDownloadJobs.values.forEach { it.cancel() }
         translator.close()
-        ttsSynthesizer.shutdown()
     }
 
     companion object {

@@ -7,6 +7,7 @@
 /build/
 /app/build/
 /app/.cxx/
+/app/libs/*.aar
 /third_party/
 /app/src/main/jniLibs/arm64-v8a/libtinyasr.a
 *.apk

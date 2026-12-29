@@ -42,8 +42,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoFile
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,7 +78,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hindidub.app.asr.TimecodeFormatter
-import com.hindidub.app.dub.TtsCheckResult
 import com.hindidub.app.model.ModelDownloadItem
 import com.hindidub.app.model.ModelSetupState
 import com.hindidub.app.model.PipelineStage
@@ -101,16 +100,16 @@ import com.hindidub.app.ui.theme.TextSecondary
 @Composable
 fun MainScreen(
     state: MainUiState,
+    onOpenSettings: () -> Unit,
     onSelectInputMode: (InputSourceMode) -> Unit,
     onYouTubeUrlChanged: (String) -> Unit,
     onPickVideo: () -> Unit,
     onSelectLanguage: (SourceLanguage) -> Unit,
     onRetryDownload: () -> Unit,
-    onOpenTtsSettings: () -> Unit,
     onStartDubbing: () -> Unit,
     onCancelDubbing: () -> Unit,
-    onOpenSavedVideo: (SavedDubResult) -> Unit,
-    onShareSavedVideo: (SavedDubResult) -> Unit,
+    onOpenSavedResult: (SavedDubResult) -> Unit,
+    onShareSavedResult: (SavedDubResult) -> Unit,
     onToggleSegment: (Int) -> Unit,
     onDismissError: () -> Unit,
     onShowLimitsDialog: (Boolean) -> Unit
@@ -127,14 +126,13 @@ fun MainScreen(
         ) {
             item(key = "header") {
                 AppHeader(
-                    modelReady = state.isModelsReady,
-                    ttsStatus = state.ttsStatus,
+                    asrReady = state.isAsrModelsReady,
+                    onSettingsClick = onOpenSettings,
                     onInfoClick = { onShowLimitsDialog(true) }
                 )
             }
 
-            // First-run / downloading offline models (TinyASR + ML Kit Translate)
-            if (state.modelSetupState !is ModelSetupState.Ready || !state.isModelsReady) {
+            if (state.modelSetupState !is ModelSetupState.Ready || !state.isAsrModelsReady) {
                 item(key = "model_setup") {
                     ModelSetupCard(
                         setupState = state.modelSetupState,
@@ -144,37 +142,22 @@ fun MainScreen(
                 }
             }
 
-            // Missing Hindi TTS voice warning with one-tap Settings button
-            if (state.isMissingHindiTts) {
-                item(key = "missing_tts") {
-                    MissingHindiTtsCard(onOpenTtsSettings = onOpenTtsSettings)
-                }
-            }
-
-            // Error banner
             state.errorMessage?.let { msg ->
                 item(key = "error") {
-                    ErrorBanner(
-                        message = msg,
-                        showTtsSettingsButton = state.errorNeedsTtsSettings,
-                        onOpenTtsSettings = onOpenTtsSettings,
-                        onDismiss = onDismissError
-                    )
+                    ErrorBanner(message = msg, onDismiss = onDismissError)
                 }
             }
 
-            // Saved result card with Open / Share buttons
             state.savedResult?.let { saved ->
                 item(key = "saved_result") {
-                    SavedVideoCard(
+                    SavedOutputCard(
                         result = saved,
-                        onOpen = { onOpenSavedVideo(saved) },
-                        onShare = { onShareSavedVideo(saved) }
+                        onOpen = { onOpenSavedResult(saved) },
+                        onShare = { onShareSavedResult(saved) }
                     )
                 }
             }
 
-            // Input mode switcher + Local File / YouTube URL card
             item(key = "source_card") {
                 SourceInputSection(
                     state = state,
@@ -184,7 +167,6 @@ fun MainScreen(
                 )
             }
 
-            // Source language selector
             item(key = "language") {
                 LanguageSelectorCard(
                     selected = state.selectedLanguage,
@@ -193,7 +175,15 @@ fun MainScreen(
                 )
             }
 
-            // Primary Dub in Hindi button
+            // Compact current-settings summary (Model • Output • Save Folder)
+            item(key = "settings_summary") {
+                ActiveSettingsSummaryCard(
+                    state = state,
+                    enabled = !state.isBusy,
+                    onClick = onOpenSettings
+                )
+            }
+
             item(key = "action") {
                 PrimaryActionSection(
                     state = state,
@@ -202,7 +192,6 @@ fun MainScreen(
                 )
             }
 
-            // Stage progress card + full stage stepper
             if (state.pipelineStage != PipelineStage.IDLE) {
                 item(key = "progress") {
                     PipelineProgressCard(
@@ -217,7 +206,6 @@ fun MainScreen(
                 }
             }
 
-            // Transcript & Hindi dub timeline section
             if (state.segments.isNotEmpty()) {
                 item(key = "transcript_header") {
                     Row(
@@ -250,10 +238,7 @@ fun MainScreen(
                     }
                 }
 
-                items(
-                    items = state.segments,
-                    key = { it.index }
-                ) { segment ->
+                items(items = state.segments, key = { it.index }) { segment ->
                     SegmentCard(
                         segment = segment,
                         expanded = segment.index in state.expandedSegmentIds,
@@ -275,8 +260,8 @@ fun MainScreen(
 
 @Composable
 private fun AppHeader(
-    modelReady: Boolean,
-    ttsStatus: TtsCheckResult?,
+    asrReady: Boolean,
+    onSettingsClick: () -> Unit,
     onInfoClick: () -> Unit
 ) {
     Row(
@@ -294,12 +279,9 @@ private fun AppHeader(
                     letterSpacing = (-0.5).sp
                 )
                 Spacer(Modifier.width(8.dp))
-                Surface(
-                    color = AccentTealSoft,
-                    shape = RoundedCornerShape(6.dp)
-                ) {
+                Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
                     Text(
-                        text = "v1.0",
+                        text = "v1.1",
                         color = AccentTeal,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -308,13 +290,8 @@ private fun AppHeader(
                 }
             }
             Spacer(Modifier.height(2.dp))
-            val ttsLine = when (ttsStatus) {
-                is TtsCheckResult.Ready -> "On-device dubbing • Hindi voice ready"
-                is TtsCheckResult.MissingHindiVoice -> "On-device dubbing • Hindi voice missing"
-                else -> "On-device video dubbing • No API keys"
-            }
             Text(
-                text = ttsLine,
+                text = "Neural Hindi dubbing • 100% on-device",
                 color = TextSecondary,
                 fontSize = 13.sp,
                 maxLines = 1,
@@ -323,38 +300,81 @@ private fun AppHeader(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (modelReady) {
-                Surface(
-                    color = AccentTealSoft,
-                    shape = CircleShape
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            if (asrReady) {
+                Surface(color = AccentTealSoft, shape = CircleShape) {
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(AccentTeal)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "Offline",
-                            color = AccentTeal,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentTeal)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Ready", color = AccentTeal, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }
+            IconButton(onClick = onSettingsClick) {
+                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = AccentSaffron)
+            }
             IconButton(onClick = onInfoClick) {
-                Icon(
-                    imageVector = Icons.Rounded.Info,
-                    contentDescription = "About and limits",
-                    tint = TextSecondary
+                Icon(Icons.Rounded.Info, contentDescription = "About and limits", tint = TextSecondary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveSettingsSummaryCard(
+    state: MainUiState,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val s = state.appSettings
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+        border = BorderStroke(1.dp, BorderSubtle),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Rounded.Tune, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                val modelStatusText = if (state.isSelectedTtsDownloaded) {
+                    "${s.selectedTtsModel.shortName} (Ready)"
+                } else {
+                    "${s.selectedTtsModel.shortName} (Auto-downloads ${s.selectedTtsModel.approxSizeLabel})"
+                }
+                Text(
+                    text = "$modelStatusText • ${s.outputSummaryShort()}",
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Voice: ${s.activeSpeakerLabel()} • Save to: ${s.effectiveSaveFolderDisplay()}",
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            Text("Change", color = AccentSaffron, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -428,6 +448,7 @@ private fun SourceInputSection(
                     url = state.youtubeUrl,
                     isValid = state.isYouTubeUrlValid,
                     enabled = !state.isBusy,
+                    audioOnly = state.appSettings.outputMode == com.hindidub.app.settings.OutputMode.AUDIO_ONLY,
                     onUrlChanged = onYouTubeUrlChanged
                 )
             }
@@ -465,18 +486,9 @@ private fun VideoPickerBody(
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             if (video == null) {
-                Text(
-                    text = "Pick a video from phone",
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp
-                )
+                Text("Pick a video from phone", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Uses system file picker • Works fully offline",
-                    color = TextSecondary,
-                    fontSize = 12.sp
-                )
+                Text("Streams audio directly • No extra video copy", color = TextSecondary, fontSize = 12.sp)
             } else {
                 Text(
                     text = video.displayName,
@@ -488,18 +500,10 @@ private fun VideoPickerBody(
                 )
                 Spacer(Modifier.height(3.dp))
                 val parts = buildList {
-                    if (video.durationMs > 0L) {
-                        add(TimecodeFormatter.formatMs(video.durationMs, includeCentiseconds = false))
-                    }
-                    if (video.width != null && video.height != null) {
-                        add("${video.width}×${video.height}")
-                    }
-                    if (video.audioSampleRate != null) {
-                        add("${video.audioSampleRate / 1000} kHz")
-                    }
-                    if (video.sizeBytes != null && video.sizeBytes > 0L) {
-                        add(TimecodeFormatter.formatFileSize(video.sizeBytes))
-                    }
+                    if (video.durationMs > 0L) add(TimecodeFormatter.formatMs(video.durationMs, includeCentiseconds = false))
+                    if (video.width != null && video.height != null) add("${video.width}×${video.height}")
+                    if (video.audioSampleRate != null) add("${video.audioSampleRate / 1000} kHz")
+                    if (video.sizeBytes != null && video.sizeBytes > 0L) add(TimecodeFormatter.formatFileSize(video.sizeBytes))
                 }
                 Text(
                     text = if (parts.isNotEmpty()) parts.joinToString(" • ") else "Ready to dub",
@@ -521,6 +525,7 @@ private fun YouTubeInputBody(
     url: String,
     isValid: Boolean,
     enabled: Boolean,
+    audioOnly: Boolean,
     onUrlChanged: (String) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
@@ -564,7 +569,9 @@ private fun YouTubeInputBody(
         Spacer(Modifier.height(6.dp))
         Text(
             text = when {
-                url.isBlank() -> "Uses NewPipeExtractor (no API key). Note: YouTube changes can sometimes break extraction; local files always work."
+                url.isBlank() && audioOnly -> "Audio-only mode active: downloads only the YouTube audio stream."
+                url.isBlank() -> "Uses NewPipeExtractor (no API key). Gallery files always work if YouTube blocks extraction."
+                isValid && audioOnly -> "Valid link — will download audio only & dub in Hindi."
                 isValid -> "Valid YouTube link — ready to download & dub in Hindi."
                 else -> "That doesn't look like a valid YouTube video URL."
             },
@@ -579,55 +586,7 @@ private fun YouTubeInputBody(
 }
 
 @Composable
-private fun MissingHindiTtsCard(onOpenTtsSettings: () -> Unit) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = AccentSaffron.copy(alpha = 0.12f)),
-        border = BorderStroke(1.dp, AccentSaffron.copy(alpha = 0.5f)),
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.WarningAmber,
-                    contentDescription = null,
-                    tint = AccentSaffron,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Hindi TTS voice not installed",
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Your phone needs a Hindi Text-to-Speech voice to generate Hindi audio. Tap below to open TTS Settings and install Hindi (India) voice data.",
-                color = TextSecondary,
-                fontSize = 12.sp,
-                lineHeight = 17.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = onOpenTtsSettings,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentSaffron,
-                    contentColor = Color(0xFF1A1004)
-                ),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Open TTS Settings", fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SavedVideoCard(
+private fun SavedOutputCard(
     result: SavedDubResult,
     onOpen: () -> Unit,
     onShare: () -> Unit
@@ -640,19 +599,16 @@ private fun SavedVideoCard(
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = null,
-                    tint = AccentTeal,
-                    modifier = Modifier.size(24.dp)
-                )
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AccentTeal, modifier = Modifier.size(24.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Saved to Gallery (Movies/HindiDub)",
+                        text = if (result.isAudioOnly) "Audio saved to ${result.folderDisplay}" else "Video saved to ${result.folderDisplay}",
                         color = AccentTeal,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = result.fileName,
@@ -668,30 +624,18 @@ private fun SavedVideoCard(
                 append(TimecodeFormatter.formatMs(result.durationMs, includeCentiseconds = false))
                 append(" • ")
                 append(TimecodeFormatter.formatFileSize(result.sizeBytes))
-                append(" • ")
-                append("${result.placedClips} synced clips")
-                if (result.truncatedClips > 0) {
-                    append(" (${result.truncatedClips} trimmed at 1.4×)")
-                }
+                if (result.modelUsed.isNotEmpty()) append(" • ${result.modelUsed}")
+                if (result.usedCache) append(" • Cached transcript")
+                append(" • ${result.placedClips} clips")
             }
-            Text(
-                text = infoLine,
-                color = TextSecondary,
-                fontSize = 12.sp
-            )
+            Text(text = infoLine, color = TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onOpen,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AccentTeal,
-                        contentColor = Color(0xFF05201D)
-                    )
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentTeal, contentColor = Color(0xFF05201D))
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -729,25 +673,13 @@ private fun ModelSetupCard(
             when (setupState) {
                 is ModelSetupState.Checking -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudDownload,
-                            contentDescription = null,
-                            tint = AccentSaffron
-                        )
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = AccentSaffron)
                         Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "Checking offline speech & translation models...",
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp
-                        )
+                        Text("Checking offline speech & translation models...", color = TextPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                     }
                     Spacer(Modifier.height(10.dp))
                     LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp)),
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
                         color = AccentSaffron,
                         trackColor = SurfaceElevated
                     )
@@ -755,84 +687,46 @@ private fun ModelSetupCard(
 
                 is ModelSetupState.Downloading -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudDownload,
-                            contentDescription = null,
-                            tint = AccentSaffron
-                        )
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = AccentSaffron)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "First-run model setup",
-                                color = TextPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp
-                            )
-                            Text(
-                                text = setupState.currentLabel,
-                                color = TextSecondary,
-                                fontSize = 12.sp
-                            )
+                            Text("First-run model setup", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(setupState.currentLabel, color = TextSecondary, fontSize = 12.sp)
                         }
                     }
-
                     if (setupState.items.isEmpty()) {
                         Spacer(Modifier.height(12.dp))
                         LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
                             color = AccentSaffron,
                             trackColor = SurfaceElevated
                         )
                     } else {
                         Spacer(Modifier.height(12.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            setupState.items.forEach { item ->
-                                ModelDownloadRow(item)
-                            }
+                            setupState.items.forEach { ModelDownloadRow(it) }
                         }
                     }
                 }
 
                 is ModelSetupState.Error -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
-                            contentDescription = null,
-                            tint = ErrorRed
-                        )
+                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ErrorRed)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Model download failed",
-                                color = TextPrimary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = setupState.message,
-                                color = TextSecondary,
-                                fontSize = 13.sp
-                            )
+                            Text("Model download failed", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(setupState.message, color = TextSecondary, fontSize = 13.sp)
                         }
                     }
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentSaffron,
-                            contentColor = Color(0xFF1A1004)
-                        ),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentSaffron, contentColor = Color(0xFF1A1004)),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Retry Download (${selectedLanguage.approxSizeMiB} MiB + Translate)")
+                        Text("Retry (${selectedLanguage.approxSizeMiB} MiB + Translate)")
                     }
                 }
 
@@ -860,42 +754,22 @@ private fun ModelDownloadRow(item: ModelDownloadItem) {
             )
             Spacer(Modifier.width(8.dp))
             when {
-                item.isDone -> Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Downloaded",
-                    tint = AccentTeal,
-                    modifier = Modifier.size(16.dp)
-                )
-                item.isExtracting -> Text(
-                    text = "Unpacking...",
-                    color = AccentSaffron,
-                    fontSize = 11.sp
-                )
-                item.isIndeterminate -> Text(
-                    text = "Downloading...",
-                    color = AccentSaffron,
-                    fontSize = 11.sp
-                )
+                item.isDone -> Icon(Icons.Rounded.CheckCircle, contentDescription = "Done", tint = AccentTeal, modifier = Modifier.size(16.dp))
+                item.isExtracting -> Text("Unpacking...", color = AccentSaffron, fontSize = 11.sp)
+                item.isIndeterminate -> Text("Downloading...", color = AccentSaffron, fontSize = 11.sp)
                 item.totalBytes > 0L -> Text(
                     text = "${TimecodeFormatter.formatFileSize(item.downloadedBytes)} / ${TimecodeFormatter.formatFileSize(item.totalBytes)}",
                     color = TextSecondary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
-                else -> Text(
-                    text = "Waiting",
-                    color = TextSecondary,
-                    fontSize = 11.sp
-                )
+                else -> Text("Waiting", color = TextSecondary, fontSize = 11.sp)
             }
         }
         Spacer(Modifier.height(5.dp))
         if (item.isIndeterminate && !item.isDone) {
             LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
                 color = AccentSaffron,
                 trackColor = SurfaceElevated,
                 strokeCap = StrokeCap.Round
@@ -903,10 +777,7 @@ private fun ModelDownloadRow(item: ModelDownloadItem) {
         } else {
             LinearProgressIndicator(
                 progress = { item.progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
                 color = if (item.isDone) AccentTeal else AccentSaffron,
                 trackColor = SurfaceElevated,
                 strokeCap = StrokeCap.Round
@@ -916,49 +787,22 @@ private fun ModelDownloadRow(item: ModelDownloadItem) {
 }
 
 @Composable
-private fun ErrorBanner(
-    message: String,
-    showTtsSettingsButton: Boolean,
-    onOpenTtsSettings: () -> Unit,
-    onDismiss: () -> Unit
-) {
+private fun ErrorBanner(message: String, onDismiss: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = ErrorBg),
         border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.4f)),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.ErrorOutline,
-                    contentDescription = null,
-                    tint = ErrorRed,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = message,
-                    color = TextPrimary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Dismiss",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-            if (showTtsSettingsButton) {
-                Spacer(Modifier.height(6.dp))
-                TextButton(onClick = onOpenTtsSettings) {
-                    Icon(Icons.Rounded.Settings, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open TTS Settings", color = AccentSaffron, fontWeight = FontWeight.SemiBold)
-                }
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(text = message, color = TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(16.dp))
             }
         }
     }
@@ -985,9 +829,7 @@ private fun LanguageSelectorCard(
             )
             Spacer(Modifier.height(8.dp))
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SourceLanguage.entries.forEach { lang ->
@@ -997,10 +839,7 @@ private fun LanguageSelectorCard(
                         enabled = enabled,
                         onClick = { onSelect(lang) },
                         label = {
-                            Text(
-                                text = lang.displayName,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                            )
+                            Text(lang.displayName, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal)
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AccentSaffron.copy(alpha = 0.2f),
@@ -1031,28 +870,20 @@ private fun PrimaryActionSection(
         if (state.isBusy) {
             OutlinedButton(
                 onClick = onCancel,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
+                modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.7f)),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed)
             ) {
                 Icon(Icons.Rounded.Close, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Cancel",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Text("Cancel", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             }
         } else {
             Button(
                 onClick = onStart,
                 enabled = state.canStartDubbing,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(60.dp),
+                modifier = Modifier.fillMaxWidth().height(60.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = AccentSaffron,
@@ -1061,32 +892,16 @@ private fun PrimaryActionSection(
                     disabledContentColor = TextSecondary
                 )
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.RecordVoiceOver,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp)
-                )
+                Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "Dub in Hindi",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text("Dub in Hindi", fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
         }
 
-        if (!state.isBusy) {
+        if (!state.isBusy && !state.isSelectedTtsDownloaded) {
             Text(
-                text = when {
-                    !state.isModelsReady -> "Downloading offline speech & translation models..."
-                    state.isMissingHindiTts -> "Install a Hindi TTS voice first so Hindi audio can be generated."
-                    state.inputMode == InputSourceMode.LOCAL_FILE && state.selectedVideo == null ->
-                        "Pick a video or paste a YouTube link, then tap Dub in Hindi."
-                    state.inputMode == InputSourceMode.YOUTUBE_URL && !state.isYouTubeUrlValid ->
-                        "Paste a valid YouTube link above to start."
-                    else -> "Runs in background with notification & Cancel button • Saves to Movies/HindiDub."
-                },
-                color = TextSecondary,
+                text = "Note: ${state.appSettings.selectedTtsModel.displayName} (${state.appSettings.selectedTtsModel.approxSizeLabel}) will download automatically on start.",
+                color = AccentSaffron,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
@@ -1132,12 +947,7 @@ private fun PipelineProgressCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stage.label,
-                    color = accent,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
-                )
+                Text(stage.label, color = accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 if (stage != PipelineStage.ERROR && stage != PipelineStage.CANCELLED) {
                     Text(
                         text = "${(progress * 100f).toInt()}%",
@@ -1148,26 +958,17 @@ private fun PipelineProgressCard(
                     )
                 }
             }
-
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(7.dp)
-                    .clip(RoundedCornerShape(4.dp)),
+                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
                 color = accent,
                 trackColor = SurfaceElevated,
                 strokeCap = StrokeCap.Round
             )
-
-            // Compact 6-stage stepper indicator
             if (currentStageIdx >= 0) {
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ORDERED_STAGES.forEachIndexed { i, _ ->
                         Box(
                             modifier = Modifier
@@ -1185,43 +986,24 @@ private fun PipelineProgressCard(
                     }
                 }
             }
-
             if (detail.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = detail,
-                    color = TextSecondary,
-                    fontSize = 12.sp
-                )
+                Text(detail, color = TextSecondary, fontSize = 12.sp)
             }
-
             if (showLongVideoHint && stage != PipelineStage.SAVED && stage != PipelineStage.ERROR) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.BatteryChargingFull,
-                        contentDescription = null,
-                        tint = AccentSaffron,
-                        modifier = Modifier.size(15.dp)
-                    )
+                    Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = "Long video — keep your phone charging.",
-                        color = AccentSaffron,
-                        fontSize = 11.sp
-                    )
+                    Text("Long video — keep your phone charging.", color = AccentSaffron, fontSize = 11.sp)
                 }
             }
-
             if (segmentCount > 0) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StatChip(label = "Segments", value = "$segmentCount")
-                    StatChip(label = "Words", value = "$wordCount")
-                    StatChip(
-                        label = "Speech",
-                        value = TimecodeFormatter.formatMs(speechMs, includeCentiseconds = false)
-                    )
+                    StatChip("Segments", "$segmentCount")
+                    StatChip("Words", "$wordCount")
+                    StatChip("Speech", TimecodeFormatter.formatMs(speechMs, includeCentiseconds = false))
                 }
             }
         }
@@ -1230,22 +1012,10 @@ private fun PipelineProgressCard(
 
 @Composable
 private fun StatChip(label: String, value: String) {
-    Surface(
-        color = SurfaceElevated,
-        shape = RoundedCornerShape(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(text = "$label: ", color = TextSecondary, fontSize = 11.sp)
-            Text(
-                text = value,
-                color = TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace
-            )
+    Surface(color = SurfaceElevated, shape = RoundedCornerShape(8.dp)) {
+        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("$label: ", color = TextSecondary, fontSize = 11.sp)
+            Text(value, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
         }
     }
 }
@@ -1261,9 +1031,7 @@ private fun SegmentCard(
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         border = BorderStroke(1.dp, BorderSubtle),
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggle)
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -1271,10 +1039,7 @@ private fun SegmentCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    color = AccentTealSoft,
-                    shape = RoundedCornerShape(6.dp)
-                ) {
+                Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
                     Text(
                         text = "${TimecodeFormatter.formatMs(segment.startMs)} → ${TimecodeFormatter.formatMs(segment.endMs)}",
                         color = AccentTeal,
@@ -1285,66 +1050,25 @@ private fun SegmentCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "%.2fs".format(segment.durationMs / 1000.0),
-                        color = TextSecondary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp
-                    )
+                    Text("%.2fs".format(segment.durationMs / 1000.0), color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                     Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
                 }
             }
-
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = segment.text,
-                color = TextSecondary,
-                fontSize = 13.sp,
-                lineHeight = 19.sp
-            )
-
+            Text(segment.text, color = TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
             if (!segment.translatedText.isNullOrBlank()) {
                 Spacer(Modifier.height(5.dp))
-                Text(
-                    text = segment.translatedText,
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 22.sp
-                )
+                Text(segment.translatedText, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp)
             }
-
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
-                    Text(
-                        text = "Word timestamps (${segment.words.size})",
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Text("Word timestamps (${segment.words.size})", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         segment.words.forEach { w ->
-                            Surface(
-                                color = SurfaceElevated,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "${w.text}  ${TimecodeFormatter.formatMs(w.startMs)}",
-                                    color = TextPrimary,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
+                            Surface(color = SurfaceElevated, shape = RoundedCornerShape(6.dp)) {
+                                Text("${w.text}  ${TimecodeFormatter.formatMs(w.startMs)}", color = TextPrimary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
                             }
                         }
                     }
@@ -1359,13 +1083,10 @@ private fun HonestLimitsFooter(onDetailsClick: () -> Unit) {
     Surface(
         color = SurfaceDark.copy(alpha = 0.7f),
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onDetailsClick)
-            .padding(top = 4.dp)
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onDetailsClick).padding(top = 4.dp)
     ) {
         Text(
-            text = "100% on-device • Hindi voice quality depends on your phone's installed Hindi TTS voice. Tap for limits.",
+            text = "Synthetic machine-generated Hindi speech • Tap for licenses, limits & tips.",
             color = TextSecondary,
             fontSize = 11.sp,
             modifier = Modifier.padding(12.dp)
@@ -1378,46 +1099,17 @@ private fun HonestLimitsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        title = {
-            Text(
-                text = "About HindiDub & Limits",
-                color = TextPrimary,
-                fontWeight = FontWeight.Bold
-            )
-        },
+        title = { Text("About HindiDub v1.1.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "• TinyASR is speech-to-text only. Hindi voice is generated by your phone's installed Hindi Text-to-Speech engine.",
-                    color = TextSecondary,
-                    fontSize = 13.sp
-                )
-                Text(
-                    text = "• Hindi voice quality depends on the installed Hindi TTS voice on your phone.",
-                    color = TextSecondary,
-                    fontSize = 13.sp
-                )
-                Text(
-                    text = "• Time-stretching is capped at 0.7×–1.4× so dialogue stays natural while staying synced to original speech windows.",
-                    color = TextSecondary,
-                    fontSize = 13.sp
-                )
-                Text(
-                    text = "• YouTube extraction can break when YouTube changes things; local video file dubbing always works.",
-                    color = TextSecondary,
-                    fontSize = 13.sp
-                )
-                Text(
-                    text = "• Very long videos (1–3 hours) take time and battery; keep your phone charging.",
-                    color = TextSecondary,
-                    fontSize = 13.sp
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("• Neural Hindi voices run offline via sherpa-onnx v2.0.4: Piper Rohan (fast, 64 MB), Kokoro-82M (natural, 334 MB), Supertonic 3 int8 (balanced, 123 MB).", color = TextSecondary, fontSize = 13.sp)
+                Text("• Generated Hindi audio is machine-generated synthetic speech.", color = AccentSaffron, fontSize = 13.sp)
+                Text("• YouTube extraction can break when YouTube changes things; local gallery video dubbing always works.", color = TextSecondary, fontSize = 13.sp)
+                Text("• Very long videos (1–3 hours) take time and battery; keep your phone charging.", color = TextSecondary, fontSize = 13.sp)
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Got it", color = AccentSaffron)
-            }
+            TextButton(onClick = onDismiss) { Text("Got it", color = AccentSaffron) }
         }
     )
 }
