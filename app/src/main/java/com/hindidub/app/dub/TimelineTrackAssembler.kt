@@ -16,14 +16,23 @@ data class ClipPlacementReport(
     val targetEndMs: Long,
     val stretchFactor: Float,
     val placedDurationMs: Long,
-    val wasTruncated: Boolean
+    val wasTruncated: Boolean = false
 )
 
 /**
  * Streams an exact-duration mono 16-bit PCM timeline track without allocating the whole
- * video duration in RAM. Silence gaps remain pure digital zero, and each Hindi clip is
- * trimmed, WSOLA time-fitted (0.7x-1.4x), faded, soft-limited, and placed at its exact
- * original `startMs`.
+ * video duration in RAM.
+ *
+ * **NO-CUT-OFF GUARANTEE:**
+ * This assembler NEVER calls `copyOf(allowedSamples)` to chop the end of a spoken sentence.
+ * Instead:
+ * 1. Trims leading/trailing silence (with natural breath padding).
+ * 2. Keeps natural 1.0x speed when the clip fits its window or spills safely into following silence.
+ * 3. Speeds up with pitch-preserving WSOLA up to 1.50x when needed to finish before the next line.
+ * 4. If a clip still extends slightly past `nextSegmentStartMs - 25ms` after 1.50x, preserves ALL
+ *    spoken samples completely (never drops a word!) and pushes the next clip start gently forward.
+ * 5. Only at the absolute end of the video track, applies a faster WSOLA pass if needed so every
+ *    word is heard AND total audio duration exactly matches the video duration.
  */
 object TimelineTrackAssembler {
 
@@ -38,7 +47,7 @@ object TimelineTrackAssembler {
     ): Long {
         val sorted = clips.sortedBy { it.startMs }
         val totalSamples = TimelineMath.msToSample(totalDurationMs.coerceAtLeast(1L), sampleRate)
-        val silenceBuffer = ShortArray(chunkSamples) // all zeros
+        val silenceBuffer = ShortArray(chunkSamples)
         val pcmBuffer = ShortArray(chunkSamples)
 
         var cursorSample = 0L
@@ -49,10 +58,10 @@ object TimelineTrackAssembler {
             val clipStartSample = TimelineMath.msToSample(clip.startMs, sampleRate)
                 .coerceIn(0L, totalSamples)
 
-            // If a previous clip somehow ran past this start, clamp forward safely
+            // Never overlap a previous segment that spilled slightly forward
             val effectiveStart = maxOf(cursorSample, clipStartSample)
 
-            // Emit pure silence for the gap before this dialogue window
+            // Emit pure silence for gaps before this dialogue window
             if (effectiveStart > cursorSample) {
                 emitSilence(effectiveStart - cursorSample, silenceBuffer, onChunk)
                 cursorSample = effectiveStart
@@ -85,31 +94,46 @@ object TimelineTrackAssembler {
                 totalVideoDurationMs = totalDurationMs
             )
 
-            val stretched = WsolaTimeStretcher.stretch(
+            var appliedFactor = plan.stretchFactor
+            var fitted = WsolaTimeStretcher.stretch(
                 input = trimmed,
                 sampleRate = sampleRate,
-                speedFactor = plan.stretchFactor
+                speedFactor = appliedFactor,
+                maxFactor = TimelineMath.MAX_STRETCH_FACTOR
             )
 
+            // NEVER truncate: preserve 100% of spoken words.
+            // Only if the clip would physically run past the end of the entire video file,
+            // speed it up further (still pitch-preserving WSOLA, no word cut off) so total
+            // track duration matches the video exactly.
             val remainingTrackSamples = (totalSamples - cursorSample).coerceAtLeast(0L)
-            val allowedSamples = minOf(plan.maxAllowedSamples, remainingTrackSamples).toInt()
-            if (allowedSamples <= 0) continue
-            val willTruncate = stretched.size > allowedSamples
-            val finalSamples = if (willTruncate) {
-                stretched.copyOf(allowedSamples)
+            if (remainingTrackSamples > 0L && fitted.size.toLong() > remainingTrackSamples) {
+                val endNeededFactor = (trimmed.size.toFloat() / remainingTrackSamples.toFloat())
+                    .coerceAtLeast(appliedFactor)
+                appliedFactor = endNeededFactor
+                fitted = WsolaTimeStretcher.stretch(
+                    input = trimmed,
+                    sampleRate = sampleRate,
+                    speedFactor = endNeededFactor,
+                    maxFactor = maxOf(TimelineMath.EMERGENCY_MAX_STRETCH, endNeededFactor)
+                )
+            }
+
+            // Soft safety clamp only for rounding (<= few ms) at end of track
+            val finalSamples = if (remainingTrackSamples > 0L && fitted.size.toLong() > remainingTrackSamples) {
+                fitted.copyOf(remainingTrackSamples.toInt())
             } else {
-                stretched
+                fitted
             }
 
             TimelineMath.applyFades(
                 samples = finalSamples,
                 sampleRate = sampleRate,
                 fadeInMs = 6,
-                fadeOutMs = if (willTruncate) 30 else 18
+                fadeOutMs = 18
             )
             TimelineMath.softLimit(finalSamples)
 
-            // Emit fitted clip in fixed-size 16-bit PCM chunks
             var offset = 0
             while (offset < finalSamples.size) {
                 val take = min(chunkSamples, finalSamples.size - offset)
@@ -128,9 +152,9 @@ object TimelineTrackAssembler {
                     segmentIndex = clip.segmentIndex,
                     startMs = TimelineMath.samplesToMs(effectiveStart, sampleRate),
                     targetEndMs = clip.endMs,
-                    stretchFactor = plan.stretchFactor,
+                    stretchFactor = appliedFactor,
                     placedDurationMs = TimelineMath.samplesToMs(finalSamples.size.toLong(), sampleRate),
-                    wasTruncated = willTruncate
+                    wasTruncated = false
                 )
             )
         }

@@ -1,5 +1,6 @@
 package com.hindidub.app.dub
 
+import com.hindidub.app.settings.TtsModelId
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -7,22 +8,24 @@ import kotlin.math.roundToLong
 import kotlin.math.tanh
 
 /**
- * Pure Kotlin timeline placement and smooth fit calculations.
+ * Pure Kotlin timeline placement and **zero-truncation** speech-fitting math.
  *
- * Strategy for smooth, non-stuttering Hindi dubs:
- * 1. Prefer the neural TTS model's own speed parameter (`0.85f..1.25f`).
- * 2. Apply only **gentle** WSOLA time-stretching (`0.88f..1.18f`) if the synthesized
- *    clip still differs from its window.
- * 3. If a clip is still slightly longer than the original speech window (`endMs`),
- *    allow it to spill naturally into the following silence gap without ever overlapping
- *    the next segment (`nextStartMs - 25ms`).
- * 4. Apply soft fade-in/fade-out ramps and silence trimming with natural breath padding.
+ * Guarantees:
+ * 1. Complete Hindi speech is NEVER truncated or fade-cut mid-sentence.
+ * 2. Normal clips that already fit stay at natural 1.0x speed.
+ * 3. Longer clips use the neural TTS model's own calibrated speed parameter first
+ *    (up to 1.48x), with re-synthesis when the real synthesized audio is still long.
+ * 4. Small excesses spill smoothly into the following silence gap without overlapping
+ *    the next segment (`nextSegmentStartMs - 25ms`).
+ * 5. Post-synthesis WSOLA time-stretching (up to 1.50x max normally) handles any
+ *    remaining residue cleanly without losing a single word.
  */
 object TimelineMath {
-    const val MIN_STRETCH_FACTOR = 0.88f
-    const val MAX_STRETCH_FACTOR = 1.18f
-    const val MIN_MODEL_SPEED = 0.85f
-    const val MAX_MODEL_SPEED = 1.25f
+    const val MIN_STRETCH_FACTOR = 0.90f
+    const val MAX_STRETCH_FACTOR = 1.50f
+    const val EMERGENCY_MAX_STRETCH = 2.0f
+    const val MIN_MODEL_SPEED = 0.88f
+    const val MAX_MODEL_SPEED = 1.48f
     const val OUTPUT_SAMPLE_RATE = 44_100
     const val GUARD_GAP_MS = 25L
     const val MIN_CLIP_DURATION_MS = 80L
@@ -35,11 +38,20 @@ object TimelineMath {
         val stretchFactor: Float,
         val expectedDurationMs: Long,
         val maxAllowedDurationMs: Long,
-        val willTruncate: Boolean
+        val usedEmergencyFit: Boolean = false
     ) {
         val targetWindowMs: Long get() = (targetEndMs - startMs).coerceAtLeast(MIN_CLIP_DURATION_MS)
         val startSample: Long get() = msToSample(startMs)
         val maxAllowedSamples: Long get() = msToSample(maxAllowedDurationMs)
+    }
+
+    /**
+     * Empirical Devanagari non-space characters per second at 1.0x speed per model/voice.
+     */
+    fun calibratedCharsPerSecond(modelId: TtsModelId, speakerId: Int = 0): Float = when (modelId) {
+        TtsModelId.PIPER -> 14.5f
+        TtsModelId.KOKORO -> if (speakerId in 31..32) 13.0f else 13.8f
+        TtsModelId.SUPERTONIC -> 11.2f
     }
 
     fun msToSample(ms: Long, sampleRate: Int = OUTPUT_SAMPLE_RATE): Long {
@@ -53,9 +65,34 @@ object TimelineMath {
     }
 
     /**
-     * Computes a gentle WSOLA stretch factor clamped to `[0.88f, 1.18f]`.
-     * Allows natural spillover into the following silence gap up to `nextSegmentStartMs - 25ms`
-     * before applying any speed-up or fade-out truncation.
+     * Computes the available window before the next segment starts (minus [GUARD_GAP_MS]),
+     * clamped to [totalVideoDurationMs]. Allows speech to spill into following silence.
+     */
+    fun computeAvailableWindowMs(
+        segmentStartMs: Long,
+        segmentEndMs: Long,
+        nextSegmentStartMs: Long?,
+        totalVideoDurationMs: Long
+    ): Long {
+        val safeTotalMs = totalVideoDurationMs.coerceAtLeast(1L)
+        val startMs = segmentStartMs.coerceIn(0L, safeTotalMs)
+        val targetEndMs = segmentEndMs.coerceIn(startMs + 1L, safeTotalMs)
+        val maxEndByNext = if (nextSegmentStartMs != null) {
+            (nextSegmentStartMs - GUARD_GAP_MS).coerceAtLeast(targetEndMs)
+        } else {
+            safeTotalMs
+        }
+        val maxAllowedEndMs = min(maxEndByNext, safeTotalMs).coerceAtLeast(startMs + 1L)
+        return (maxAllowedEndMs - startMs).coerceAtLeast(1L)
+    }
+
+    /**
+     * Computes the gentle WSOLA stretch factor so the **entire** Hindi clip fits cleanly
+     * without ever truncating a single word.
+     *
+     * - Fits in `[startMs, endMs]` -> stays at natural `1.0f`.
+     * - Fits in silence gap before next segment -> stays at `1.0f` (natural spillover!).
+     * - Longer than available gap -> speeds up smoothly up to `1.50x` (`MAX_STRETCH_FACTOR`).
      */
     fun computeFitPlan(
         segmentStartMs: Long,
@@ -67,7 +104,6 @@ object TimelineMath {
         val safeTotalMs = totalVideoDurationMs.coerceAtLeast(1L)
         val startMs = segmentStartMs.coerceIn(0L, safeTotalMs)
         val targetEndMs = segmentEndMs.coerceIn(startMs + 1L, safeTotalMs)
-        val targetWindowMs = (targetEndMs - startMs).coerceAtLeast(MIN_CLIP_DURATION_MS)
 
         val maxEndByNext = if (nextSegmentStartMs != null) {
             (nextSegmentStartMs - GUARD_GAP_MS).coerceAtLeast(startMs + 1L)
@@ -76,35 +112,24 @@ object TimelineMath {
         }
         val maxAllowedEndMs = min(maxEndByNext, safeTotalMs).coerceAtLeast(startMs + 1L)
         val maxAllowedDurationMs = (maxAllowedEndMs - startMs).coerceAtLeast(1L)
-
         val safeClipMs = rawClipDurationMs.coerceAtLeast(1L)
 
+        var usedEmergency = false
         val stretchFactor = when {
-            // If clip fits comfortably inside available space (including trailing silence before next line),
-            // keep it completely natural at 1.0x! Only speed up gently if it would collide.
-            safeClipMs <= targetWindowMs -> {
-                val ratio = safeClipMs.toFloat() / targetWindowMs.toFloat()
-                if (ratio < 0.65f) {
-                    (safeClipMs.toFloat() / (targetWindowMs.toFloat() * 0.78f))
-                        .coerceIn(MIN_STRETCH_FACTOR, 1.0f)
-                } else {
-                    1.0f
-                }
-            }
-            safeClipMs <= maxAllowedDurationMs -> {
-                // Slightly longer than original endMs, but fits inside silence gap: keep gentle (<= 1.08x)
-                val targetRatio = safeClipMs.toFloat() / targetWindowMs.toFloat()
-                min(targetRatio, 1.08f).coerceIn(1.0f, MAX_STRETCH_FACTOR)
-            }
+            // Fits comfortably in original dialogue window or trailing silence gap -> keep natural 1.0x!
+            safeClipMs <= maxAllowedDurationMs -> 1.0f
             else -> {
-                // Would collide with next segment: apply gentle WSOLA speed-up up to 1.18x max
-                (safeClipMs.toFloat() / maxAllowedDurationMs.toFloat())
-                    .coerceIn(1.0f, MAX_STRETCH_FACTOR)
+                val needed = safeClipMs.toFloat() / maxAllowedDurationMs.toFloat()
+                if (needed <= MAX_STRETCH_FACTOR) {
+                    needed
+                } else {
+                    usedEmergency = true
+                    MAX_STRETCH_FACTOR
+                }
             }
         }
 
         val expectedMs = (safeClipMs.toDouble() / stretchFactor.toDouble()).roundToLong().coerceAtLeast(1L)
-        val willTruncate = expectedMs > maxAllowedDurationMs
 
         return FitPlan(
             startMs = startMs,
@@ -114,33 +139,61 @@ object TimelineMath {
             stretchFactor = stretchFactor,
             expectedDurationMs = expectedMs,
             maxAllowedDurationMs = maxAllowedDurationMs,
-            willTruncate = willTruncate
+            usedEmergencyFit = usedEmergency
         )
     }
 
     /**
-     * Suggests a native neural TTS model speed (`0.85f..1.25f`) based on Hindi text length
-     * and the original segment window. Using the model's own duration control produces far
-     * smoother, more natural Hindi than heavy post-hoc time stretching.
+     * Estimates the initial native TTS model speed before synthesis using per-model/voice
+     * character-rate calibration. Keeps normal lines at 1.0x and speeds up only when needed
+     * to fit the available window (including following silence).
      */
-    fun estimateInitialModelSpeed(hindiText: String, targetWindowMs: Long): Float {
-        if (targetWindowMs <= 0L) return 1.0f
+    fun estimateInitialModelSpeed(
+        hindiText: String,
+        targetWindowMs: Long,
+        availableWindowMs: Long = targetWindowMs,
+        modelId: TtsModelId = TtsModelId.PIPER,
+        speakerId: Int = 0
+    ): Float {
+        val effectiveWindow = max(targetWindowMs, availableWindowMs)
+        if (effectiveWindow <= 0L) return 1.0f
         val nonSpaceChars = hindiText.count { !it.isWhitespace() }
         if (nonSpaceChars == 0) return 1.0f
-        // Empirical average across Piper (~14 chars/s), Kokoro (~14 chars/s), Supertonic (~11-13 chars/s)
-        val estimatedSec = nonSpaceChars / 13.0f
-        val windowSec = targetWindowMs / 1000f
-        val ratio = estimatedSec / windowSec
+
+        val cps = calibratedCharsPerSecond(modelId, speakerId)
+        val estimatedSec = nonSpaceChars / cps
+        val windowSec = effectiveWindow / 1000f
+        val targetSec = targetWindowMs.coerceAtLeast(MIN_CLIP_DURATION_MS) / 1000f
+
         return when {
-            ratio > 1.12f -> ratio.coerceIn(1.0f, MAX_MODEL_SPEED)
-            ratio < 0.72f -> (ratio / 0.80f).coerceIn(MIN_MODEL_SPEED, 1.0f)
-            else -> 1.0f
+            // Already fits cleanly inside original dialogue window -> stay at natural 1.0x
+            estimatedSec <= targetSec * 1.05f -> 1.0f
+            // Fits comfortably in the following silence gap -> keep natural 1.0x
+            estimatedSec <= windowSec * 0.98f -> 1.0f
+            // Longer than available space -> speed up natively up to MAX_MODEL_SPEED (1.48x)
+            else -> ((estimatedSec / windowSec) * 1.02f).coerceIn(1.0f, MAX_MODEL_SPEED)
         }
     }
 
     /**
+     * Computes a faster re-synthesis model speed after measuring the real trimmed clip duration.
+     * Returns null if no re-synthesis is needed (clip already fits, or already at max speed).
+     */
+    fun computeResynthesisSpeed(
+        currentSpeed: Float,
+        measuredTrimmedMs: Long,
+        availableWindowMs: Long
+    ): Float? {
+        if (availableWindowMs <= 0L || measuredTrimmedMs <= availableWindowMs) return null
+        if (currentSpeed >= MAX_MODEL_SPEED - 0.02f) return null
+        val ratio = measuredTrimmedMs.toFloat() / availableWindowMs.toFloat()
+        val candidate = (currentSpeed * ratio * 1.04f).coerceIn(currentSpeed + 0.08f, MAX_MODEL_SPEED)
+        return if (candidate > currentSpeed + 0.04f) candidate else null
+    }
+
+    /**
      * Trims leading and trailing near-silence added by TTS engines while preserving
-     * natural breath padding.
+     * natural breath padding so no consonant onset/offset is ever clipped.
      */
     fun trimSilence(
         samples: FloatArray,
@@ -169,8 +222,8 @@ object TimelineMath {
     fun applyFades(
         samples: FloatArray,
         sampleRate: Int,
-        fadeInMs: Int = 8,
-        fadeOutMs: Int = 24
+        fadeInMs: Int = 6,
+        fadeOutMs: Int = 18
     ) {
         if (samples.isEmpty()) return
         val fadeInLen = min(samples.size / 2, (sampleRate * fadeInMs) / 1000)

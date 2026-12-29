@@ -23,15 +23,18 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -64,6 +67,8 @@ import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.settings.TtsSpeakers
 import com.hindidub.app.tts.TtsModelCatalog
 import com.hindidub.app.tts.TtsModelStatus
+import com.hindidub.app.tts.VoicePreviewKey
+import com.hindidub.app.tts.VoicePreviewState
 import com.hindidub.app.ui.theme.AccentSaffron
 import com.hindidub.app.ui.theme.AccentTeal
 import com.hindidub.app.ui.theme.AccentTealSoft
@@ -85,6 +90,9 @@ fun SettingsScreen(
     onDownloadAllModels: () -> Unit,
     onCancelModelDownload: (TtsModelId) -> Unit,
     onDeleteModel: (TtsModelId) -> Unit,
+    onPreviewVoice: (TtsModelId, Int) -> Unit,
+    onDownloadThenPreview: (TtsModelId, Int) -> Unit,
+    onStopPreview: () -> Unit,
     onSelectKokoroSpeaker: (Int) -> Unit,
     onSelectSupertonicSpeaker: (Int) -> Unit,
     onSelectOutputMode: (OutputMode) -> Unit,
@@ -144,31 +152,50 @@ fun SettingsScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     TtsModelId.entries.forEach { id ->
+                        val activeSidForModel = when (id) {
+                            TtsModelId.PIPER -> 0
+                            TtsModelId.KOKORO -> settings.kokoroSpeakerId
+                            TtsModelId.SUPERTONIC -> settings.supertonicSpeakerId
+                        }
                         TtsModelCard(
                             model = id,
                             isSelected = settings.selectedTtsModel == id,
                             status = state.ttsModelStatuses[id] ?: TtsModelStatus.NotDownloaded,
+                            previewKey = VoicePreviewKey(id, activeSidForModel),
+                            previewState = state.voicePreviewState,
+                            isDubbingBusy = state.isBusy,
                             onSelect = { onSelectTtsModel(id) },
                             onDownload = { onDownloadModel(id) },
                             onCancel = { onCancelModelDownload(id) },
-                            onDelete = { onDeleteModel(id) }
+                            onDelete = { onDeleteModel(id) },
+                            onPreview = { onPreviewVoice(id, activeSidForModel) },
+                            onDownloadThenPreview = { onDownloadThenPreview(id, activeSidForModel) },
+                            onStopPreview = onStopPreview
                         )
                     }
                 }
             }
 
-            // 2) Voice / Speaker Selector
+            // 2) Voice / Speaker Selector (with per-voice Preview / Voice suno)
             item {
+                val activeModel = settings.selectedTtsModel
+                val activeModelDownloaded = state.ttsModelStatuses[activeModel] is TtsModelStatus.Downloaded
                 SpeakerPickerCard(
-                    selectedModel = settings.selectedTtsModel,
+                    selectedModel = activeModel,
                     selectedSid = settings.activeSpeakerId(),
+                    isModelDownloaded = activeModelDownloaded,
+                    isDubbingBusy = state.isBusy,
+                    previewState = state.voicePreviewState,
                     onSelectSpeaker = { sid ->
-                        when (settings.selectedTtsModel) {
+                        when (activeModel) {
                             TtsModelId.KOKORO -> onSelectKokoroSpeaker(sid)
                             TtsModelId.SUPERTONIC -> onSelectSupertonicSpeaker(sid)
                             TtsModelId.PIPER -> Unit
                         }
-                    }
+                    },
+                    onPreviewSpeaker = { sid -> onPreviewVoice(activeModel, sid) },
+                    onDownloadThenPreviewSpeaker = { sid -> onDownloadThenPreview(activeModel, sid) },
+                    onStopPreview = onStopPreview
                 )
             }
 
@@ -315,13 +342,23 @@ private fun TtsModelCard(
     model: TtsModelId,
     isSelected: Boolean,
     status: TtsModelStatus,
+    previewKey: VoicePreviewKey,
+    previewState: VoicePreviewState,
+    isDubbingBusy: Boolean,
     onSelect: () -> Unit,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onPreview: () -> Unit,
+    onDownloadThenPreview: () -> Unit,
+    onStopPreview: () -> Unit
 ) {
     val borderColor = if (isSelected) AccentSaffron else BorderSubtle
     val spec = TtsModelCatalog.specFor(model)
+    val isThisGenerating = previewState is VoicePreviewState.Generating && previewState.key == previewKey
+    val isThisPlaying = previewState is VoicePreviewState.Playing && previewState.key == previewKey
+    val thisError = (previewState as? VoicePreviewState.Error)?.takeIf { it.key == previewKey }?.message
+    val thisNeedsDownload = previewState is VoicePreviewState.NeedsDownload && previewState.key == previewKey
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
@@ -389,18 +426,42 @@ private fun TtsModelCard(
 
             when (status) {
                 is TtsModelStatus.NotDownloaded -> {
-                    Button(
-                        onClick = onDownload,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SurfaceElevated,
-                            contentColor = AccentSaffron
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Download (${model.approxSizeLabel})", fontWeight = FontWeight.SemiBold)
+                        Button(
+                            onClick = onDownload,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SurfaceElevated,
+                                contentColor = AccentSaffron
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Download (${model.approxSizeLabel})", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onDownloadThenPreview,
+                            enabled = !isDubbingBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Download & preview", tint = AccentTeal, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Suno", color = if (isDubbingBusy) TextSecondary else AccentTeal, fontSize = 12.sp)
+                        }
+                    }
+                    if (thisNeedsDownload) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Download ${model.shortName} first to preview its exact voice.",
+                            color = AccentSaffron,
+                            fontSize = 11.sp
+                        )
                     }
                 }
 
@@ -470,17 +531,63 @@ private fun TtsModelCard(
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AccentTeal, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "Downloaded • ${TimecodeFormatter.formatFileSize(status.diskBytes)}",
+                                text = "Ready • ${TimecodeFormatter.formatFileSize(status.diskBytes)}",
                                 color = AccentTeal,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
-                        TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(15.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = { if (isThisPlaying || isThisGenerating) onStopPreview() else onPreview() },
+                                enabled = !isDubbingBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isThisPlaying || isThisGenerating) AccentSaffron else AccentTeal.copy(alpha = 0.7f)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                when {
+                                    isThisGenerating -> {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp,
+                                            color = AccentSaffron
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Stop", color = AccentSaffron, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    isThisPlaying -> {
+                                        Icon(Icons.Rounded.Stop, contentDescription = "Stop preview", tint = AccentSaffron, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Stop", color = AccentSaffron, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    else -> {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Preview voice", tint = AccentTeal, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            "Voice suno",
+                                            color = if (isDubbingBusy) TextSecondary else AccentTeal,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                             Spacer(Modifier.width(4.dp))
-                            Text("Delete", color = ErrorRed, fontSize = 12.sp)
+                            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete model", tint = ErrorRed, modifier = Modifier.size(17.dp))
+                            }
                         }
+                    }
+                    if (isDubbingBusy) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Voice preview is paused while dubbing is running.", color = TextSecondary, fontSize = 11.sp)
+                    } else if (thisError != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(thisError, color = ErrorRed, fontSize = 11.sp)
                     }
                 }
 
@@ -507,7 +614,13 @@ private fun TtsModelCard(
 private fun SpeakerPickerCard(
     selectedModel: TtsModelId,
     selectedSid: Int,
-    onSelectSpeaker: (Int) -> Unit
+    isModelDownloaded: Boolean,
+    isDubbingBusy: Boolean,
+    previewState: VoicePreviewState,
+    onSelectSpeaker: (Int) -> Unit,
+    onPreviewSpeaker: (Int) -> Unit,
+    onDownloadThenPreviewSpeaker: (Int) -> Unit,
+    onStopPreview: () -> Unit
 ) {
     val speakers = TtsSpeakers.speakersFor(selectedModel)
     Card(
@@ -516,51 +629,129 @@ private fun SpeakerPickerCard(
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = "Voice / Speaker (${selectedModel.shortName})",
-                color = TextPrimary,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            if (speakers.size == 1) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = speakers.first().label,
-                    color = AccentTeal,
-                    fontSize = 13.sp
+                    text = "Voice / Speaker (${selectedModel.shortName})",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
                 )
-            } else {
-                speakers.chunked(2).forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rowItems.forEach { spk ->
-                            val active = spk.sid == selectedSid
-                            FilterChip(
-                                selected = active,
-                                onClick = { onSelectSpeaker(spk.sid) },
-                                label = {
-                                    Text(spk.label, fontSize = 12.sp, maxLines = 1)
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = AccentSaffron.copy(alpha = 0.2f),
-                                    selectedLabelColor = AccentSaffron,
-                                    containerColor = SurfaceElevated,
-                                    labelColor = TextSecondary
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
+                if (!isModelDownloaded) {
+                    Text(
+                        text = "Download first",
+                        color = AccentSaffron,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            if (isDubbingBusy) {
+                Text(
+                    text = "Preview unavailable while dubbing is in progress.",
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+            speakers.forEach { spk ->
+                val active = spk.sid == selectedSid
+                val key = VoicePreviewKey(selectedModel, spk.sid)
+                val isGenerating = previewState is VoicePreviewState.Generating && previewState.key == key
+                val isPlaying = previewState is VoicePreviewState.Playing && previewState.key == key
+                val rowError = (previewState as? VoicePreviewState.Error)?.takeIf { it.key == key }?.message
+
+                Surface(
+                    color = if (active) AccentSaffron.copy(alpha = 0.12f) else SurfaceElevated,
+                    border = BorderStroke(1.dp, if (active) AccentSaffron.copy(alpha = 0.7f) else BorderSubtle),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectSpeaker(spk.sid) }
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                RadioButton(
                                     selected = active,
-                                    borderColor = BorderSubtle,
-                                    selectedBorderColor = AccentSaffron.copy(alpha = 0.7f)
+                                    onClick = { onSelectSpeaker(spk.sid) },
+                                    colors = RadioButtonDefaults.colors(
+                                        selectedColor = AccentSaffron,
+                                        unselectedColor = TextSecondary
+                                    ),
+                                    modifier = Modifier.size(22.dp)
                                 )
-                            )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = spk.label,
+                                    color = if (active) AccentSaffron else TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    when {
+                                        isPlaying || isGenerating -> onStopPreview()
+                                        !isModelDownloaded -> onDownloadThenPreviewSpeaker(spk.sid)
+                                        else -> onPreviewSpeaker(spk.sid)
+                                    }
+                                },
+                                enabled = !isDubbingBusy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                when {
+                                    isGenerating -> {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp,
+                                            color = AccentSaffron
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Stop", color = AccentSaffron, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    isPlaying -> {
+                                        Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = AccentSaffron, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("Stop", color = AccentSaffron, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    !isModelDownloaded -> {
+                                        Icon(Icons.Rounded.CloudDownload, contentDescription = "Download & preview", tint = AccentSaffron, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(
+                                            "Get & Suno",
+                                            color = if (isDubbingBusy) TextSecondary else AccentSaffron,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    else -> {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Preview", tint = AccentTeal, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(
+                                            "Preview",
+                                            color = if (isDubbingBusy) TextSecondary else AccentTeal,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        if (rowItems.size == 1) {
-                            Spacer(Modifier.weight(1f))
+                        if (rowError != null) {
+                            Text(rowError, color = ErrorRed, fontSize = 11.sp, modifier = Modifier.padding(start = 30.dp, bottom = 2.dp))
                         }
                     }
                 }

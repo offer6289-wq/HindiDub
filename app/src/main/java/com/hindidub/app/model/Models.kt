@@ -96,10 +96,70 @@ enum class PipelineStage(val label: String) {
     DOWNLOADING("Downloading"),
     EXTRACTING("Extracting audio"),
     LISTENING("Listening (speech to text)"),
-    TRANSLATING("Translating"),
+    TRANSLATING("Translating to Hindi"),
     SYNTHESIZING("Creating Hindi voice"),
     BUILDING("Building output"),
-    SAVED("Saved"),
+    SAVED("Complete"),
     ERROR("Error"),
     CANCELLED("Cancelled")
+}
+
+enum class StepState {
+    PENDING,
+    ACTIVE,
+    DONE,
+    SKIPPED_CACHED,
+    ERROR
+}
+
+data class PipelineStepItem(
+    val id: String,
+    val label: String,
+    val state: StepState = StepState.PENDING,
+    val detail: String = ""
+)
+
+/**
+ * Pure Kotlin builder for the real stage-by-stage dubbing checklist so UI and
+ * notification strictly reflect the actual job configuration (cache hits, YouTube
+ * download, model download, audio-only vs video-attached).
+ */
+object PipelinePlan {
+    const val STEP_DOWNLOAD_TTS = "download_tts"
+    const val STEP_DOWNLOAD_INPUT = "download_input"
+    const val STEP_EXTRACT_AUDIO = "extract_audio"
+    const val STEP_LISTEN_ASR = "listen_asr"
+    const val STEP_TRANSLATE = "translate"
+    const val STEP_SYNTHESIZE = "synthesize"
+    const val STEP_BUILD_OUTPUT = "build_output"
+    const val STEP_SAVE = "save"
+    const val STEP_COMPLETE = "complete"
+
+    fun buildSteps(
+        needsTtsModelDownload: Boolean,
+        isYouTube: Boolean,
+        isAudioOnly: Boolean,
+        audioFormatLabel: String,
+        modelShortName: String,
+        saveFolderLabel: String
+    ): List<PipelineStepItem> = buildList {
+        if (needsTtsModelDownload) {
+            add(PipelineStepItem(STEP_DOWNLOAD_TTS, "Downloading $modelShortName model"))
+        }
+        if (isYouTube) {
+            val what = if (isAudioOnly) "YouTube audio" else "YouTube video"
+            add(PipelineStepItem(STEP_DOWNLOAD_INPUT, "Downloading $what"))
+        }
+        add(PipelineStepItem(STEP_EXTRACT_AUDIO, "Extracting audio"))
+        add(PipelineStepItem(STEP_LISTEN_ASR, "Listening / extracting text (TinyASR)"))
+        add(PipelineStepItem(STEP_TRANSLATE, "Translating to Hindi"))
+        add(PipelineStepItem(STEP_SYNTHESIZE, "$modelShortName creating Hindi voice"))
+        if (isAudioOnly) {
+            add(PipelineStepItem(STEP_BUILD_OUTPUT, "Building dubbed audio ($audioFormatLabel)"))
+        } else {
+            add(PipelineStepItem(STEP_BUILD_OUTPUT, "Building audio & attaching to video (MP4)"))
+        }
+        add(PipelineStepItem(STEP_SAVE, "Saving to $saveFolderLabel"))
+        add(PipelineStepItem(STEP_COMPLETE, "Complete"))
+    }
 }

@@ -14,6 +14,7 @@ import com.hindidub.app.cache.TranscriptCache
 import com.hindidub.app.model.ModelDownloadItem
 import com.hindidub.app.model.ModelSetupState
 import com.hindidub.app.model.PipelineStage
+import com.hindidub.app.model.PipelineStepItem
 import com.hindidub.app.model.SavedDubResult
 import com.hindidub.app.model.SourceLanguage
 import com.hindidub.app.model.TranscriptSegment
@@ -28,6 +29,8 @@ import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.translate.HindiTranslator
 import com.hindidub.app.tts.TtsModelManager
 import com.hindidub.app.tts.TtsModelStatus
+import com.hindidub.app.tts.VoicePreviewManager
+import com.hindidub.app.tts.VoicePreviewState
 import com.hindidub.app.youtube.YouTubeUrlHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -56,9 +59,16 @@ data class MainUiState(
     val selectedVideo: VideoMetadata? = null,
     val pipelineStage: PipelineStage = PipelineStage.IDLE,
     val progress: Float = 0f,
+    val overallProgress: Float = 0f,
+    val startedAtMs: Long = 0L,
+    val steps: List<PipelineStepItem> = emptyList(),
+    val liveOriginalLine: String = "",
+    val liveHindiLine: String = "",
     val statusDetail: String = "",
     val segments: List<TranscriptSegment> = emptyList(),
     val savedResult: SavedDubResult? = null,
+    val showInAppPlayer: Boolean = false,
+    val voicePreviewState: VoicePreviewState = VoicePreviewState.Idle,
     val isServiceRunning: Boolean = false,
     val errorMessage: String? = null,
     val expandedSegmentIds: Set<Int> = emptySet(),
@@ -103,6 +113,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val asrModelManager = ModelManager(appContext)
     private val translator = HindiTranslator()
     private val ttsModelManager = TtsModelManager(appContext)
+    private val voicePreviewManager = VoicePreviewManager(appContext, ttsModelManager)
     private val transcriptCache = TranscriptCache(appContext)
 
     private val _uiState = MutableStateFlow(
@@ -115,11 +126,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var asrDownloadJob: Job? = null
+    private var voicePreviewJob: Job? = null
     private val ttsDownloadJobs = mutableMapOf<TtsModelId, Job>()
 
     init {
         observeSettings()
         observeTtsModelStatuses()
+        observeVoicePreview()
         observeServiceBus()
         ensureAsrModelsReady(SourceLanguage.ENGLISH)
     }
@@ -140,6 +153,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun observeVoicePreview() {
+        viewModelScope.launch {
+            voicePreviewManager.state.collect { previewState ->
+                _uiState.update { it.copy(voicePreviewState = previewState) }
+            }
+        }
+    }
+
     private fun observeServiceBus() {
         viewModelScope.launch {
             DubbingSessionBus.state.collect { snap ->
@@ -147,13 +168,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val newStats = if (snap.stage == PipelineStage.SAVED && !snap.isRunning) {
                         transcriptCache.stats()
                     } else current.cacheStats
+                    val resetPlayer = snap.isRunning || snap.savedResult == null
                     current.copy(
                         isServiceRunning = snap.isRunning,
                         pipelineStage = snap.stage,
                         progress = snap.progress,
+                        overallProgress = snap.overallProgress,
+                        startedAtMs = snap.startedAtMs,
+                        steps = snap.steps,
+                        liveOriginalLine = snap.liveOriginalLine,
+                        liveHindiLine = snap.liveHindiLine,
                         statusDetail = snap.statusDetail,
                         segments = snap.segments,
                         savedResult = snap.savedResult,
+                        showInAppPlayer = if (resetPlayer) false else current.showInAppPlayer,
                         cacheStats = newStats,
                         errorMessage = when {
                             snap.errorMessage != null -> snap.errorMessage
@@ -180,6 +208,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeSettings() {
+        stopVoicePreview()
         _uiState.update { it.copy(showSettingsScreen = false) }
     }
 
@@ -249,7 +278,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTtsModel(id: TtsModelId) {
         cancelTtsDownload(id)
+        voicePreviewManager.deletePreviewsForModel(id)
         ttsModelManager.deleteModel(id)
+    }
+
+    fun previewVoice(modelId: TtsModelId, speakerId: Int) {
+        if (_uiState.value.isBusy) return
+        voicePreviewJob?.cancel()
+        voicePreviewJob = viewModelScope.launch {
+            voicePreviewManager.togglePreview(modelId, speakerId)
+        }
+    }
+
+    fun downloadThenPreview(modelId: TtsModelId, speakerId: Int) {
+        if (_uiState.value.isBusy) return
+        voicePreviewJob?.cancel()
+        voicePreviewJob = viewModelScope.launch {
+            try {
+                if (!ttsModelManager.isDownloaded(modelId)) {
+                    ttsModelManager.ensureModelDownloaded(modelId)
+                }
+                if (ttsModelManager.isDownloaded(modelId) && !_uiState.value.isBusy) {
+                    voicePreviewManager.togglePreview(modelId, speakerId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Download-then-preview failed for ${modelId.id}: ${e.message}")
+            }
+        }
+    }
+
+    fun stopVoicePreview() {
+        voicePreviewJob?.cancel()
+        voicePreviewJob = null
+        voicePreviewManager.stop()
     }
 
     fun clearTranscriptCache() {
@@ -385,7 +448,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        _uiState.update { it.copy(errorMessage = null, expandedSegmentIds = emptySet()) }
+        stopVoicePreview()
+        _uiState.update { it.copy(errorMessage = null, expandedSegmentIds = emptySet(), showInAppPlayer = false) }
 
         when (state.inputMode) {
             InputSourceMode.LOCAL_FILE -> {
@@ -411,6 +475,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelDubbing() {
         DubbingForegroundService.cancel(appContext)
+    }
+
+    fun toggleInAppPlayer() {
+        stopVoicePreview()
+        _uiState.update { it.copy(showInAppPlayer = !it.showInAppPlayer) }
+    }
+
+    fun closeInAppPlayer() {
+        _uiState.update { it.copy(showInAppPlayer = false) }
     }
 
     fun openSavedResult(result: SavedDubResult) {
@@ -465,6 +538,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         asrDownloadJob?.cancel()
+        voicePreviewJob?.cancel()
+        voicePreviewManager.stop()
         ttsDownloadJobs.values.forEach { it.cancel() }
         translator.close()
     }

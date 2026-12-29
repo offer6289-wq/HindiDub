@@ -20,11 +20,11 @@ class WsolaAndWavTest {
     }
 
     @Test
-    fun wsola_gentleSlowDown0_88xProducesLongerClipWithPreservedAmplitude() {
+    fun wsola_gentleSlowDown0_90xProducesLongerClipWithPreservedAmplitude() {
         val sr = 24_000
         val input = FloatArray(sr) { i -> 0.5f * sin(2.0 * PI * 220.0 * i / sr).toFloat() }
-        val out = WsolaTimeStretcher.stretch(input, sr, speedFactor = 0.88f)
-        assertEquals((sr / 0.88f).toDouble(), out.size.toDouble(), sr * 0.04)
+        val out = WsolaTimeStretcher.stretch(input, sr, speedFactor = 0.90f)
+        assertEquals((sr / 0.90f).toDouble(), out.size.toDouble(), sr * 0.04)
         assertTrue(out.maxOf { abs(it) } > 0.35f)
     }
 

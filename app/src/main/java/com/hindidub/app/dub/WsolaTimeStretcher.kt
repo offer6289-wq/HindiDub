@@ -18,11 +18,12 @@ object WsolaTimeStretcher {
     fun stretch(
         input: FloatArray,
         sampleRate: Int,
-        speedFactor: Float
+        speedFactor: Float,
+        maxFactor: Float = TimelineMath.MAX_STRETCH_FACTOR
     ): FloatArray {
         val factor = speedFactor.coerceIn(
             TimelineMath.MIN_STRETCH_FACTOR,
-            TimelineMath.MAX_STRETCH_FACTOR
+            maxFactor
         )
         if (input.isEmpty() || abs(factor - 1.0f) < 0.025f) {
             return input.copyOf()

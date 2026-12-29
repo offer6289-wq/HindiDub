@@ -60,7 +60,7 @@ class SherpaHindiTtsEngine(
         val normalized = HindiTextNormalizer.normalizeForTts(rawHindiText)
         if (normalized.isEmpty()) return@withContext false
 
-        val safeSpeed = speed.coerceIn(0.80f, 1.30f)
+        val safeSpeed = speed.coerceIn(0.85f, 1.48f)
 
         mutex.withLock {
             val tts = ensureLoadedLocked(modelId)

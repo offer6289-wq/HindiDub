@@ -2,6 +2,13 @@
 
 An on-device Android app (Kotlin + Jetpack Compose, `minSdk 26`, `targetSdk 35`, `arm64-v8a`) that dubs videos into Hindi **fully on the phone** with **smooth, timeline-synced neural Hindi speech**.
 
+## What's New in v1.2.0
+- **Custom HindiDub App Logo:** Applied as adaptive launcher icon (rounded square & circle safe-zone) and inside the app header.
+- **Zero-Truncation Hindi Speech Fitting:** Never cuts words off mid-sentence. Uses calibrated per-model/voice speed estimation, post-synthesis duration checks with faster re-synthesis (up to `1.48×`), natural spillover into following silence gaps, and gentle WSOLA residue fitting (`0.90×–1.50×`).
+- **Voice Preview (`Voice suno`):** Preview every model and every speaker (Piper Rohan, Kokoro 4 Hindi voices, Supertonic 10 voices) right in Settings with disk caching, stop control, and download-then-preview when missing.
+- **Live Process Stepper:** Real stage-by-stage checklist showing ticks for done, `"Cached"` pills on cache hits, active spinner with `"Awaaz ban rahi hai: X / Y"` and latest transcribed/Hindi lines, overall `%`, and live elapsed timer synced with the foreground notification.
+- **In-App Playback (`Yahin dekho / suno`):** Play finished videos (`VideoView`) or audio-only outputs (`MediaPlayer`) inside the app with play/pause, seek bar, MediaStore & SAF URI support, and external player fallback.
+
 ## What's New in v1.1.0
 - **Three Selectable Neural Hindi TTS Models** (via `sherpa-onnx v2.0.4` — downloaded on demand in Settings, NOT bundled in the APK):
   - **Piper Hindi (`hi_IN-rohan-medium`)** — `64 MB` (`67,221,139` bytes), 22.05 kHz, fastest & lightest (single male voice).

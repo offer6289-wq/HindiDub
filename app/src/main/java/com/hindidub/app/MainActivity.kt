@@ -63,6 +63,9 @@ class MainActivity : ComponentActivity() {
                         onDownloadAllModels = viewModel::downloadAllTtsModels,
                         onCancelModelDownload = viewModel::cancelTtsDownload,
                         onDeleteModel = viewModel::deleteTtsModel,
+                        onPreviewVoice = viewModel::previewVoice,
+                        onDownloadThenPreview = viewModel::downloadThenPreview,
+                        onStopPreview = viewModel::stopVoicePreview,
                         onSelectKokoroSpeaker = viewModel::selectKokoroSpeaker,
                         onSelectSupertonicSpeaker = viewModel::selectSupertonicSpeaker,
                         onSelectOutputMode = viewModel::selectOutputMode,
@@ -93,6 +96,8 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onCancelDubbing = viewModel::cancelDubbing,
+                        onToggleInAppPlayer = viewModel::toggleInAppPlayer,
+                        onCloseInAppPlayer = viewModel::closeInAppPlayer,
                         onOpenSavedResult = viewModel::openSavedResult,
                         onShareSavedResult = viewModel::shareSavedResult,
                         onToggleSegment = viewModel::toggleSegmentExpanded,

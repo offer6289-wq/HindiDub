@@ -2,6 +2,7 @@ package com.hindidub.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -49,6 +51,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -66,23 +69,33 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hindidub.app.R
 import com.hindidub.app.asr.TimecodeFormatter
 import com.hindidub.app.model.ModelDownloadItem
 import com.hindidub.app.model.ModelSetupState
 import com.hindidub.app.model.PipelineStage
+import com.hindidub.app.model.PipelineStepItem
 import com.hindidub.app.model.SavedDubResult
 import com.hindidub.app.model.SourceLanguage
+import com.hindidub.app.model.StepState
 import com.hindidub.app.model.TranscriptSegment
 import com.hindidub.app.model.VideoMetadata
 import com.hindidub.app.ui.theme.AccentSaffron
@@ -96,6 +109,7 @@ import com.hindidub.app.ui.theme.SurfaceDark
 import com.hindidub.app.ui.theme.SurfaceElevated
 import com.hindidub.app.ui.theme.TextPrimary
 import com.hindidub.app.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 
 @Composable
 fun MainScreen(
@@ -108,6 +122,8 @@ fun MainScreen(
     onRetryDownload: () -> Unit,
     onStartDubbing: () -> Unit,
     onCancelDubbing: () -> Unit,
+    onToggleInAppPlayer: () -> Unit,
+    onCloseInAppPlayer: () -> Unit,
     onOpenSavedResult: (SavedDubResult) -> Unit,
     onShareSavedResult: (SavedDubResult) -> Unit,
     onToggleSegment: (Int) -> Unit,
@@ -152,6 +168,9 @@ fun MainScreen(
                 item(key = "saved_result") {
                     SavedOutputCard(
                         result = saved,
+                        showInAppPlayer = state.showInAppPlayer,
+                        onToggleInAppPlayer = onToggleInAppPlayer,
+                        onCloseInAppPlayer = onCloseInAppPlayer,
                         onOpen = { onOpenSavedResult(saved) },
                         onShare = { onShareSavedResult(saved) }
                     )
@@ -196,8 +215,13 @@ fun MainScreen(
                 item(key = "progress") {
                     PipelineProgressCard(
                         stage = state.pipelineStage,
-                        progress = state.progress,
+                        overallProgress = if (state.steps.isNotEmpty()) state.overallProgress else state.progress,
+                        startedAtMs = state.startedAtMs,
+                        isBusy = state.isBusy,
+                        steps = state.steps,
                         detail = state.statusDetail,
+                        liveOriginalLine = state.liveOriginalLine,
+                        liveHindiLine = state.liveHindiLine,
                         segmentCount = state.segments.size,
                         wordCount = state.totalWordCount,
                         speechMs = state.totalSpeechMs,
@@ -269,34 +293,48 @@ private fun AppHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "HindiDub",
-                    color = TextPrimary,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp
-                )
-                Spacer(Modifier.width(8.dp))
-                Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
-                    Text(
-                        text = "v1.1",
-                        color = AccentTeal,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "Neural Hindi dubbing • 100% on-device",
-                color = TextSecondary,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.app_logo),
+                contentDescription = "HindiDub logo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(11.dp))
             )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "HindiDub",
+                        color = TextPrimary,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
+                        Text(
+                            text = "v1.2",
+                            color = AccentTeal,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = "Neural Hindi dubbing • 100% on-device",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -588,6 +626,9 @@ private fun YouTubeInputBody(
 @Composable
 private fun SavedOutputCard(
     result: SavedDubResult,
+    showInAppPlayer: Boolean,
+    onToggleInAppPlayer: () -> Unit,
+    onCloseInAppPlayer: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit
 ) {
@@ -630,16 +671,56 @@ private fun SavedOutputCard(
             }
             Text(text = infoLine, color = TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(12.dp))
+
+            // Primary in-app playback CTA: "Yahin dekho" (video) / "Yahin suno" (audio)
+            Button(
+                onClick = onToggleInAppPlayer,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (showInAppPlayer) SurfaceElevated else AccentSaffron,
+                    contentColor = if (showInAppPlayer) AccentSaffron else Color(0xFF1A1004)
+                )
+            ) {
+                Icon(
+                    imageVector = if (showInAppPlayer) Icons.Rounded.Close else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        showInAppPlayer -> "Close player"
+                        result.isAudioOnly -> "Yahin suno"
+                        else -> "Yahin dekho"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            AnimatedVisibility(visible = showInAppPlayer) {
+                Column {
+                    Spacer(Modifier.height(10.dp))
+                    InAppMediaPlayer(
+                        result = result,
+                        onClose = onCloseInAppPlayer,
+                        onOpenExternal = onOpen
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
+                OutlinedButton(
                     onClick = onOpen,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentTeal, contentColor = Color(0xFF05201D))
+                    border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentTeal)
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Open", fontWeight = FontWeight.Bold)
+                    Text("Open", fontWeight = FontWeight.SemiBold)
                 }
                 OutlinedButton(
                     onClick = onShare,
@@ -648,7 +729,7 @@ private fun SavedOutputCard(
                     border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.7f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentTeal)
                 ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Share", fontWeight = FontWeight.SemiBold)
                 }
@@ -909,20 +990,16 @@ private fun PrimaryActionSection(
     }
 }
 
-private val ORDERED_STAGES = listOf(
-    PipelineStage.DOWNLOADING,
-    PipelineStage.LISTENING,
-    PipelineStage.TRANSLATING,
-    PipelineStage.SYNTHESIZING,
-    PipelineStage.BUILDING,
-    PipelineStage.SAVED
-)
-
 @Composable
 private fun PipelineProgressCard(
     stage: PipelineStage,
-    progress: Float,
+    overallProgress: Float,
+    startedAtMs: Long,
+    isBusy: Boolean,
+    steps: List<PipelineStepItem>,
     detail: String,
+    liveOriginalLine: String,
+    liveHindiLine: String,
     segmentCount: Int,
     wordCount: Int,
     speechMs: Long,
@@ -933,7 +1010,16 @@ private fun PipelineProgressCard(
         PipelineStage.ERROR, PipelineStage.CANCELLED -> ErrorRed
         else -> AccentSaffron
     }
-    val currentStageIdx = ORDERED_STAGES.indexOf(stage)
+
+    var nowMs by remember(startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isBusy, startedAtMs) {
+        while (isBusy && startedAtMs > 0L) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+        nowMs = System.currentTimeMillis()
+    }
+    val elapsedMs = if (startedAtMs > 0L) (nowMs - startedAtMs).coerceAtLeast(0L) else 0L
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
@@ -948,48 +1034,84 @@ private fun PipelineProgressCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(stage.label, color = accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                if (stage != PipelineStage.ERROR && stage != PipelineStage.CANCELLED) {
-                    Text(
-                        text = "${(progress * 100f).toInt()}%",
-                        color = TextPrimary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (startedAtMs > 0L) {
+                        Text(
+                            text = TimecodeFormatter.formatMs(elapsedMs, includeCentiseconds = false),
+                            color = TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    if (stage != PipelineStage.ERROR && stage != PipelineStage.CANCELLED) {
+                        Text(
+                            text = "${(overallProgress.coerceIn(0f, 1f) * 100f).toInt()}%",
+                            color = TextPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
+                progress = { overallProgress.coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
                 color = accent,
                 trackColor = SurfaceElevated,
                 strokeCap = StrokeCap.Round
             )
-            if (currentStageIdx >= 0) {
-                Spacer(Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ORDERED_STAGES.forEachIndexed { i, _ ->
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(
-                                    when {
-                                        i < currentStageIdx || stage == PipelineStage.SAVED -> AccentTeal
-                                        i == currentStageIdx -> AccentSaffron
-                                        else -> SurfaceElevated
-                                    }
-                                )
-                        )
+
+            // Real stage-by-stage checklist
+            if (steps.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    steps.forEach { step ->
+                        PipelineStepRow(step)
                     }
                 }
-            }
-            if (detail.isNotEmpty()) {
+            } else if (detail.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text(detail, color = TextSecondary, fontSize = 12.sp)
             }
+
+            // Live latest line snippet during ASR / Translation / Voice synthesis
+            if (isBusy && (liveOriginalLine.isNotBlank() || liveHindiLine.isNotBlank())) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = SurfaceElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (liveOriginalLine.isNotBlank()) {
+                            Text(
+                                text = liveOriginalLine,
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (liveHindiLine.isNotBlank()) {
+                            Text(
+                                text = liveHindiLine,
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             if (showLongVideoHint && stage != PipelineStage.SAVED && stage != PipelineStage.ERROR) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1005,6 +1127,91 @@ private fun PipelineProgressCard(
                     StatChip("Words", "$wordCount")
                     StatChip("Speech", TimecodeFormatter.formatMs(speechMs, includeCentiseconds = false))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PipelineStepRow(step: PipelineStepItem) {
+    val labelColor = when (step.state) {
+        StepState.DONE -> AccentTeal
+        StepState.SKIPPED_CACHED -> AccentTeal
+        StepState.ACTIVE -> TextPrimary
+        StepState.ERROR -> ErrorRed
+        StepState.PENDING -> TextSecondary.copy(alpha = 0.55f)
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(18.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            when (step.state) {
+                StepState.DONE, StepState.SKIPPED_CACHED -> Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Done",
+                    tint = AccentTeal,
+                    modifier = Modifier.size(16.dp)
+                )
+                StepState.ACTIVE -> CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = AccentSaffron
+                )
+                StepState.ERROR -> Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = "Error",
+                    tint = ErrorRed,
+                    modifier = Modifier.size(16.dp)
+                )
+                StepState.PENDING -> Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(BorderSubtle)
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = step.label,
+                    color = labelColor,
+                    fontSize = 12.sp,
+                    fontWeight = if (step.state == StepState.ACTIVE) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.weight(1f)
+                )
+                if (step.state == StepState.SKIPPED_CACHED) {
+                    Surface(color = AccentTealSoft, shape = RoundedCornerShape(5.dp)) {
+                        Text(
+                            text = "Cached",
+                            color = AccentTeal,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            if (step.detail.isNotBlank() && (step.state == StepState.ACTIVE || step.state == StepState.ERROR || step.state == StepState.SKIPPED_CACHED)) {
+                Text(
+                    text = step.detail,
+                    color = if (step.state == StepState.ERROR) ErrorRed else AccentSaffron.copy(alpha = 0.9f),
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -1099,7 +1306,7 @@ private fun HonestLimitsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        title = { Text("About HindiDub v1.1.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("About HindiDub v1.2.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("• Neural Hindi voices run offline via sherpa-onnx v2.0.4: Piper Rohan (fast, 64 MB), Kokoro-82M (natural, 334 MB), Supertonic 3 int8 (balanced, 123 MB).", color = TextSecondary, fontSize = 13.sp)

@@ -19,9 +19,13 @@ import com.hindidub.app.asr.ModelManager
 import com.hindidub.app.asr.TinyAsrTranscriber
 import com.hindidub.app.cache.TranscriptCache
 import com.hindidub.app.dub.DubbingPipeline
+import com.hindidub.app.dub.PipelineCallbacks
 import com.hindidub.app.model.PipelineStage
+import com.hindidub.app.model.PipelineStepItem
 import com.hindidub.app.model.SavedDubResult
 import com.hindidub.app.model.SourceLanguage
+import com.hindidub.app.model.StepState
+import com.hindidub.app.model.TranscriptSegment
 import com.hindidub.app.settings.SettingsStore
 import com.hindidub.app.translate.HindiTranslator
 import com.hindidub.app.tts.SherpaHindiTtsEngine
@@ -54,6 +58,57 @@ class DubbingForegroundService : Service() {
     private lateinit var pipeline: DubbingPipeline
 
     private var lastNotifyMs = 0L
+    private var currentNotifyTitle = "HindiDub"
+    private var currentSteps: List<PipelineStepItem> = emptyList()
+
+    private val serviceCallbacks = object : PipelineCallbacks {
+        override fun onPlanReady(steps: List<PipelineStepItem>) {
+            currentSteps = steps
+            DubbingSessionBus.setPlan(steps)
+        }
+
+        override fun onStepUpdate(stepId: String, state: StepState, detail: String, progress: Float?) {
+            currentSteps = currentSteps.map { item ->
+                if (item.id == stepId) {
+                    item.copy(
+                        state = state,
+                        detail = if (detail.isNotEmpty() || state != StepState.DONE) detail else item.detail
+                    )
+                } else item
+            }
+            DubbingSessionBus.updateStep(stepId, state, detail, progress)
+            if (state == StepState.ACTIVE) {
+                val stepLabel = currentSteps.firstOrNull { it.id == stepId }?.label ?: currentNotifyTitle
+                currentNotifyTitle = stepLabel
+                val p = DubbingSessionBus.state.value.overallProgress
+                maybeUpdateNotification(stepLabel, detail, p, force = false)
+            }
+        }
+
+        override fun onStage(stage: PipelineStage, progress: Float, detail: String) {
+            DubbingSessionBus.updateStage(stage, progress, detail)
+            val title = currentNotifyTitle.ifBlank { stage.label }
+            val overall = DubbingSessionBus.state.value.overallProgress
+            maybeUpdateNotification(
+                title = title,
+                text = detail.ifBlank { "${(overall * 100f).toInt()}%" },
+                progress = if (currentSteps.isNotEmpty()) overall else progress,
+                force = progress >= 1f || stage == PipelineStage.SAVED
+            )
+        }
+
+        override fun onSegment(segment: TranscriptSegment) {
+            DubbingSessionBus.appendSegment(segment)
+        }
+
+        override fun onSegmentsUpdated(segments: List<TranscriptSegment>) {
+            DubbingSessionBus.replaceSegments(segments)
+        }
+
+        override fun onLiveLines(original: String?, hindi: String?) {
+            DubbingSessionBus.updateLiveLines(original, hindi)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -107,9 +162,7 @@ class DubbingForegroundService : Service() {
                         sourceLanguage = lang,
                         durationMs = durationMs,
                         settings = settings,
-                        onStage = ::handleProgress,
-                        onSegment = DubbingSessionBus::appendSegment,
-                        onSegmentsUpdated = DubbingSessionBus::replaceSegments
+                        callbacks = serviceCallbacks
                     )
                 }
             }
@@ -128,9 +181,7 @@ class DubbingForegroundService : Service() {
                         youtubeUrl = url,
                         sourceLanguage = lang,
                         settings = settings,
-                        onStage = ::handleProgress,
-                        onSegment = DubbingSessionBus::appendSegment,
-                        onSegmentsUpdated = DubbingSessionBus::replaceSegments
+                        callbacks = serviceCallbacks
                     )
                 }
             }
@@ -148,6 +199,8 @@ class DubbingForegroundService : Service() {
             return
         }
 
+        currentSteps = emptyList()
+        currentNotifyTitle = title
         DubbingSessionBus.resetForNewJob()
         DubbingSessionBus.updateStage(initialStage, 0f, "Starting...")
         promoteToForeground(buildProgressNotification(title, initialStage.label, 0f))
@@ -179,17 +232,16 @@ class DubbingForegroundService : Service() {
         }
     }
 
-    private fun handleProgress(stage: PipelineStage, progress: Float, detail: String) {
-        DubbingSessionBus.updateStage(stage, progress, detail)
+    private fun maybeUpdateNotification(title: String, text: String, progress: Float, force: Boolean) {
         val now = System.currentTimeMillis()
-        if (now - lastNotifyMs >= 350L || progress >= 1f || stage == PipelineStage.SAVED) {
+        if (force || now - lastNotifyMs >= 350L) {
             lastNotifyMs = now
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(
                 NOTIFICATION_ID,
                 buildProgressNotification(
-                    title = stage.label,
-                    text = detail.ifBlank { "${(progress * 100f).toInt()}%" },
+                    title = title,
+                    text = text.ifBlank { "${(progress * 100f).toInt()}%" },
                     progress = progress
                 )
             )

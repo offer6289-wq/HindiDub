@@ -1,7 +1,10 @@
 package com.hindidub.app.dub
 
+import com.hindidub.app.settings.TtsModelId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,26 +20,41 @@ class TimelineMathTest {
             totalVideoDurationMs = 60_000L
         )
         assertEquals(10_000L, plan.startMs)
-        assertEquals(1.0f, plan.stretchFactor, 0.01f)
-        assertFalse(plan.willTruncate)
+        assertEquals(1.0f, plan.stretchFactor, 0.001f)
+        assertFalse(plan.usedEmergencyFit)
     }
 
     @Test
-    fun computeFitPlan_spillsGentlyIntoFollowingSilenceWithoutOverlapping() {
+    fun computeFitPlan_spillsNaturallyIntoFollowingSilenceAt1x() {
         val plan = TimelineMath.computeFitPlan(
             segmentStartMs = 10_000L,
-            segmentEndMs = 14_000L, // 4s window
+            segmentEndMs = 14_000L, // 4s original dialogue
             rawClipDurationMs = 4_800L, // 0.8s longer, but 2s silence follows
             nextSegmentStartMs = 16_000L,
             totalVideoDurationMs = 60_000L
         )
-        // Allowed gentle speed-up <= 1.08x when silence absorbs spillover
-        assertTrue(plan.stretchFactor in 1.0f..1.081f)
-        assertFalse(plan.willTruncate)
+        // Fits comfortably before next segment (15_975ms) -> no speed-up needed!
+        assertEquals(1.0f, plan.stretchFactor, 0.001f)
+        assertEquals(15_975L, plan.maxAllowedEndMs)
+        assertFalse(plan.usedEmergencyFit)
     }
 
     @Test
-    fun computeFitPlan_clampsGentleWsolaAt1_18xWhenNextLineIsClose() {
+    fun computeFitPlan_speedsUpLongClipWithoutTruncationUpTo1_50x() {
+        val plan = TimelineMath.computeFitPlan(
+            segmentStartMs = 10_000L,
+            segmentEndMs = 12_000L,
+            rawClipDurationMs = 2_800L,
+            nextSegmentStartMs = 12_050L,
+            totalVideoDurationMs = 60_000L
+        )
+        assertEquals(12_025L, plan.maxAllowedEndMs)
+        assertTrue(plan.stretchFactor in 1.35f..TimelineMath.MAX_STRETCH_FACTOR)
+        assertFalse(plan.usedEmergencyFit)
+    }
+
+    @Test
+    fun computeFitPlan_marksEmergencyFitWhenNeededExceeds1_50x() {
         val plan = TimelineMath.computeFitPlan(
             segmentStartMs = 10_000L,
             segmentEndMs = 12_000L,
@@ -45,12 +63,12 @@ class TimelineMathTest {
             totalVideoDurationMs = 60_000L
         )
         assertEquals(TimelineMath.MAX_STRETCH_FACTOR, plan.stretchFactor, 0.001f)
-        assertTrue(plan.willTruncate)
+        assertTrue(plan.usedEmergencyFit)
         assertEquals(12_025L, plan.maxAllowedEndMs)
     }
 
     @Test
-    fun computeFitPlan_clampsSlowDownAtMin0_88x() {
+    fun computeFitPlan_doesNotSlowDownShortClip() {
         val plan = TimelineMath.computeFitPlan(
             segmentStartMs = 5_000L,
             segmentEndMs = 10_000L,
@@ -58,8 +76,8 @@ class TimelineMathTest {
             nextSegmentStartMs = 12_000L,
             totalVideoDurationMs = 60_000L
         )
-        assertEquals(TimelineMath.MIN_STRETCH_FACTOR, plan.stretchFactor, 0.001f)
-        assertFalse(plan.willTruncate)
+        assertEquals(1.0f, plan.stretchFactor, 0.001f)
+        assertFalse(plan.usedEmergencyFit)
     }
 
     @Test
@@ -72,7 +90,47 @@ class TimelineMathTest {
             totalVideoDurationMs = 20_000L
         )
         assertEquals(20_000L, plan.maxAllowedEndMs)
-        assertTrue(plan.willTruncate)
+        assertTrue(plan.usedEmergencyFit)
+    }
+
+    @Test
+    fun estimateInitialModelSpeed_keepsNormalLinesAt1xAndSpeedsUpLongLines() {
+        val longText = "यह एक बहुत लंबा वाक्य है जो बहुत जल्दी बोलना पड़ेगा ताकि समय में फिट हो सके और कोई भी शब्द न कटे।"
+        val normalText = "नमस्ते दोस्तों"
+        val fast = TimelineMath.estimateInitialModelSpeed(
+            hindiText = longText,
+            targetWindowMs = 1_800L,
+            availableWindowMs = 1_900L,
+            modelId = TtsModelId.SUPERTONIC,
+            speakerId = 5
+        )
+        val normal = TimelineMath.estimateInitialModelSpeed(
+            hindiText = normalText,
+            targetWindowMs = 3_000L,
+            availableWindowMs = 3_500L,
+            modelId = TtsModelId.PIPER,
+            speakerId = 0
+        )
+        assertEquals(TimelineMath.MAX_MODEL_SPEED, fast, 0.001f)
+        assertEquals(1.0f, normal, 0.001f)
+    }
+
+    @Test
+    fun computeResynthesisSpeed_requestsFasterPassUntilMaxOrFit() {
+        // Fits already -> null
+        assertNull(TimelineMath.computeResynthesisSpeed(1.0f, measuredTrimmedMs = 2_800L, availableWindowMs = 3_000L))
+        // Too long -> faster speed requested
+        val faster = TimelineMath.computeResynthesisSpeed(1.0f, measuredTrimmedMs = 3_600L, availableWindowMs = 3_000L)
+        assertNotNull(faster)
+        assertTrue(faster!! in 1.15f..TimelineMath.MAX_MODEL_SPEED)
+        // Already at max -> null (leave gentle residue to WSOLA)
+        assertNull(
+            TimelineMath.computeResynthesisSpeed(
+                TimelineMath.MAX_MODEL_SPEED,
+                measuredTrimmedMs = 3_600L,
+                availableWindowMs = 3_000L
+            )
+        )
     }
 
     @Test
@@ -91,13 +149,5 @@ class TimelineMathTest {
         assertEquals(0f, samples.first(), 1e-5f)
         assertEquals(0f, samples.last(), 1e-5f)
         assertEquals(0.8f, samples[1000], 1e-5f)
-    }
-
-    @Test
-    fun estimateInitialModelSpeed_staysWithinModelRange() {
-        val fast = TimelineMath.estimateInitialModelSpeed("यह एक बहुत लंबा वाक्य है जो बहुत जल्दी बोलना पड़ेगा ताकि समय में फिट हो सके।", 1500L)
-        val slow = TimelineMath.estimateInitialModelSpeed("हाँ", 5000L)
-        assertEquals(TimelineMath.MAX_MODEL_SPEED, fast, 0.001f)
-        assertEquals(TimelineMath.MIN_MODEL_SPEED, slow, 0.001f)
     }
 }
