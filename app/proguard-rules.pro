@@ -1,0 +1,1 @@
+-keep class com.hindidub.app.asr.TinyAsrNative { *; }
