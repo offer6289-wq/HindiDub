@@ -101,7 +101,7 @@ class VoicePreviewManager(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Voice preview failed for $key", e)
-            _state.value = VoicePreviewState.Error(key, "Preview failed: ${e.message ?: "unknown error"}")
+            _state.value = VoicePreviewState.Error(key, TtsEngineHelpers.formatFriendlyError(e))
         }
     }
 

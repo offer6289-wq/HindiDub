@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Existing v1.0.0 release in this repo used versionCode = 4; bump to 5 so 1.1.0 installs as an update over both v0.1.0 (1) and v1.0.0 (4).
-        versionCode = 6
-        versionName = "1.2.0"
+        versionCode = 7
+        versionName = "1.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

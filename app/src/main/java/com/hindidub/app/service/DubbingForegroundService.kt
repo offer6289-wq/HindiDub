@@ -350,28 +350,8 @@ class DubbingForegroundService : Service() {
         stopSelf()
     }
 
-    private fun friendlyErrorMessage(e: Exception): String {
-        val m = e.message ?: ""
-        return when {
-            m.isNotBlank() && (
-                m.contains("YouTube", ignoreCase = true) ||
-                    m.contains("Live streams", ignoreCase = true) ||
-                    m.contains("Low storage", ignoreCase = true) ||
-                    m.contains("Not enough storage", ignoreCase = true) ||
-                    m.contains("no speech", ignoreCase = true) ||
-                    m.contains("Unsupported video codec", ignoreCase = true) ||
-                    m.contains("no audio", ignoreCase = true) ||
-                    m.contains("chosen folder", ignoreCase = true) ||
-                    m.contains("Download", ignoreCase = true) ||
-                    m.contains("checksum", ignoreCase = true) ||
-                    m.contains("phonemizer", ignoreCase = true) ||
-                    m.contains("Piper", ignoreCase = true) ||
-                    m.contains("Kokoro", ignoreCase = true) ||
-                    m.contains("Supertonic", ignoreCase = true)
-                ) -> m
-            else -> "Dubbing failed. Check your selected TTS model, video file, or internet connection and try again."
-        }
-    }
+    private fun friendlyErrorMessage(e: Exception): String =
+        com.hindidub.app.tts.TtsEngineHelpers.formatFriendlyError(e)
 
     override fun onDestroy() {
         activeJob?.cancel()

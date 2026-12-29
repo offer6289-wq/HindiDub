@@ -318,7 +318,7 @@ private fun AppHeader(
                     Spacer(Modifier.width(8.dp))
                     Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
                         Text(
-                            text = "v1.2",
+                            text = "v1.2.1",
                             color = AccentTeal,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -1306,7 +1306,7 @@ private fun HonestLimitsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        title = { Text("About HindiDub v1.2.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("About HindiDub v1.2.1", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("• Neural Hindi voices run offline via sherpa-onnx v2.0.4: Piper Rohan (fast, 64 MB), Kokoro-82M (natural, 334 MB), Supertonic 3 int8 (balanced, 123 MB).", color = TextSecondary, fontSize = 13.sp)
