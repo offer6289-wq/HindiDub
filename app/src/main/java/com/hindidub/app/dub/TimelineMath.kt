@@ -75,8 +75,8 @@ object TimelineMath {
         totalVideoDurationMs: Long
     ): Long {
         val safeTotalMs = totalVideoDurationMs.coerceAtLeast(1L)
-        val startMs = segmentStartMs.coerceIn(0L, safeTotalMs)
-        val targetEndMs = segmentEndMs.coerceIn(startMs + 1L, safeTotalMs)
+        val startMs = segmentStartMs.coerceIn(0L, (safeTotalMs - 1L).coerceAtLeast(0L))
+        val targetEndMs = segmentEndMs.coerceIn(startMs + 1L, max(startMs + 1L, safeTotalMs))
         val maxEndByNext = if (nextSegmentStartMs != null) {
             (nextSegmentStartMs - GUARD_GAP_MS).coerceAtLeast(targetEndMs)
         } else {
@@ -102,8 +102,8 @@ object TimelineMath {
         totalVideoDurationMs: Long
     ): FitPlan {
         val safeTotalMs = totalVideoDurationMs.coerceAtLeast(1L)
-        val startMs = segmentStartMs.coerceIn(0L, safeTotalMs)
-        val targetEndMs = segmentEndMs.coerceIn(startMs + 1L, safeTotalMs)
+        val startMs = segmentStartMs.coerceIn(0L, (safeTotalMs - 1L).coerceAtLeast(0L))
+        val targetEndMs = segmentEndMs.coerceIn(startMs + 1L, max(startMs + 1L, safeTotalMs))
 
         val maxEndByNext = if (nextSegmentStartMs != null) {
             (nextSegmentStartMs - GUARD_GAP_MS).coerceAtLeast(startMs + 1L)
@@ -187,7 +187,8 @@ object TimelineMath {
         if (availableWindowMs <= 0L || measuredTrimmedMs <= availableWindowMs) return null
         if (currentSpeed >= MAX_MODEL_SPEED - 0.02f) return null
         val ratio = measuredTrimmedMs.toFloat() / availableWindowMs.toFloat()
-        val candidate = (currentSpeed * ratio * 1.04f).coerceIn(currentSpeed + 0.08f, MAX_MODEL_SPEED)
+        val minCandidate = min(currentSpeed + 0.08f, MAX_MODEL_SPEED)
+        val candidate = (currentSpeed * ratio * 1.04f).coerceIn(minCandidate, MAX_MODEL_SPEED)
         return if (candidate > currentSpeed + 0.04f) candidate else null
     }
 

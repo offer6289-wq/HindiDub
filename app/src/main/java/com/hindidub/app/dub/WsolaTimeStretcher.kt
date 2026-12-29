@@ -111,7 +111,7 @@ object WsolaTimeStretcher {
     ): Int {
         val minStart = max(0, expectedStart - searchRadius)
         val maxStart = min(input.size - winSize, expectedStart + searchRadius)
-        if (minStart >= maxStart) return expectedStart.coerceIn(0, input.size - winSize)
+        if (minStart >= maxStart) return expectedStart.coerceIn(0, (input.size - winSize).coerceAtLeast(0))
 
         var bestOffset = expectedStart.coerceIn(minStart, maxStart)
         var bestScore = Float.NEGATIVE_INFINITY

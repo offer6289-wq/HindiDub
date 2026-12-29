@@ -2,6 +2,10 @@
 
 An on-device Android app (Kotlin + Jetpack Compose, `minSdk 26`, `targetSdk 35`, `arm64-v8a`) that dubs videos into Hindi **fully on the phone** with **smooth, timeline-synced neural Hindi speech**.
 
+## What's Fixed in v1.2.2
+- **Fixed `Cannot coerce value to an empty range: maximum 1.48 is less than minimum ...` crash** across Piper, Kokoro, and Supertonic 3 during re-synthesis when a fast segment's `currentSpeed` was between `1.40×` and `1.46×` (causing `currentSpeed + 0.08f > MAX_MODEL_SPEED (1.48f)`).
+- **Hardened end-of-video timeline bounds** in `TimelineMath` and `WsolaTimeStretcher` so no `.coerceIn(...)` call can ever receive an empty range.
+
 ## What's Fixed in v1.2.1
 - **Fixed Piper & Kokoro `Could not initialize Hindi phonemizer (code 0)`:** `piperPhonemizeInitialize()` returns `22050` on the first call and `0` when already initialized (`-1` on failure). Now tracks initialization **process-wide**, treats `>= 0` as success, and auto-recovers incomplete `espeak-ng-data` extractions.
 - **Hardened Supertonic 3 & Real TTS Error Reporting:** Uses 2 CPU threads for Supertonic 3 (matching upstream `sherpa-onnx` defaults for its 4 ONNX sessions) with automatic 1-thread fallback, normalizes Devanagari danda (`।` → `.`) for Supertonic's frontend, verifies all required model files on load, guards against null native returns, and shows real TTS error details instead of hiding them behind a generic internet-connection message.

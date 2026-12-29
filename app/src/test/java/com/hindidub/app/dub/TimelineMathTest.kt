@@ -134,6 +134,55 @@ class TimelineMathTest {
     }
 
     @Test
+    fun computeResynthesisSpeed_nearMaxModelSpeedNeverThrowsEmptyRange() {
+        // Exact values captured from user phone screenshots (Piper & Supertonic 3)
+        val piperNext = TimelineMath.computeResynthesisSpeed(
+            currentSpeed = 1.4205329f,
+            measuredTrimmedMs = 7_500L,
+            availableWindowMs = 6_120L
+        )
+        assertEquals(TimelineMath.MAX_MODEL_SPEED, piperNext!!, 0.001f)
+
+        val supertonicNext = TimelineMath.computeResynthesisSpeed(
+            currentSpeed = 1.4124363f,
+            measuredTrimmedMs = 7_200L,
+            availableWindowMs = 6_120L
+        )
+        assertEquals(TimelineMath.MAX_MODEL_SPEED, supertonicNext!!, 0.001f)
+
+        // Boundary sweep from 0.85x to 1.50x must never throw
+        var s = 0.85f
+        while (s <= 1.50f) {
+            val res = TimelineMath.computeResynthesisSpeed(s, measuredTrimmedMs = 8_000L, availableWindowMs = 4_000L)
+            if (res != null) {
+                assertTrue(res <= TimelineMath.MAX_MODEL_SPEED)
+                assertTrue(res > s)
+            }
+            s += 0.01f
+        }
+    }
+
+    @Test
+    fun timelineBounds_segmentAtExactEndOfVideoNeverThrowsEmptyRange() {
+        val avail = TimelineMath.computeAvailableWindowMs(
+            segmentStartMs = 60_000L,
+            segmentEndMs = 60_000L,
+            nextSegmentStartMs = null,
+            totalVideoDurationMs = 60_000L
+        )
+        assertTrue(avail >= 1L)
+
+        val plan = TimelineMath.computeFitPlan(
+            segmentStartMs = 60_000L,
+            segmentEndMs = 60_500L,
+            rawClipDurationMs = 500L,
+            nextSegmentStartMs = null,
+            totalVideoDurationMs = 60_000L
+        )
+        assertTrue(plan.maxAllowedDurationMs >= 1L)
+    }
+
+    @Test
     fun trimSilence_removesLeadingAndTrailingZerosWithPadding() {
         val sr = 1000
         val samples = FloatArray(1000)
