@@ -1,8 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Needed only for downloading ASR (and later translation) models and YouTube streams -->
+    <!-- Needed for downloading ASR/translation models and YouTube streams -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Legacy storage write only on Android 8-9 (API 26-28); Android 10+ uses MediaStore with zero storage permission -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!-- Android 11+ package visibility for TextToSpeech engines and voice install intents -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.tts.engine.INSTALL_TTS_DATA" />
+        </intent>
+        <intent>
+            <action android:name="com.android.settings.TTS_SETTINGS" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"

@@ -21,6 +21,7 @@ data class ModelDownloadItem(
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val isExtracting: Boolean = false,
+    val isIndeterminate: Boolean = false,
     val isDone: Boolean = false,
     val error: String? = null
 ) {
@@ -69,10 +70,21 @@ data class TranscriptSegment(
     val startMs: Long,
     val endMs: Long,
     val text: String,
-    val words: List<TranscriptWord>
+    val words: List<TranscriptWord>,
+    val translatedText: String? = null
 ) {
     val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
 }
+
+data class SavedDubResult(
+    val galleryUriString: String,
+    val fileName: String,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val segmentCount: Int,
+    val placedClips: Int,
+    val truncatedClips: Int
+)
 
 enum class PipelineStage(val label: String) {
     IDLE("Ready"),
