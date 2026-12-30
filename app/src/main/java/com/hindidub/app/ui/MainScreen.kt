@@ -115,6 +115,7 @@ import kotlinx.coroutines.delay
 fun MainScreen(
     state: MainUiState,
     onOpenSettings: () -> Unit,
+    onDownloadNllbNow: () -> Unit = {},
     onSelectInputMode: (InputSourceMode) -> Unit,
     onYouTubeUrlChanged: (String) -> Unit,
     onPickVideo: () -> Unit,
@@ -184,12 +185,33 @@ fun MainScreen(
                 }
             }
 
+            state.translationNotice?.let { notice ->
+                item(key = "translation_notice") {
+                    Surface(
+                        color = AccentSaffron.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, AccentSaffron.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = notice,
+                            color = AccentSaffron,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
             state.errorMessage?.let { msg ->
                 item(key = "error") {
                     ErrorBanner(
                         message = msg,
                         showSettingsAction = state.missingOptionalModePrompt,
+                        showNllbDownloadAction = state.offerNllbBundleDownload,
                         onOpenSettings = onOpenSettings,
+                        onDownloadNllb = onDownloadNllbNow,
                         onDismiss = onDismissError
                     )
                 }
@@ -220,7 +242,10 @@ fun MainScreen(
             item(key = "language") {
                 LanguageSelectorCard(
                     selected = state.selectedLanguage,
+                    detectedLabel = state.detectedLanguageLabel,
                     englishOnlyModelName = if (state.appSettings.asrEngine.englishOnly) state.appSettings.asrEngine.shortName else null,
+                    tinyAsrSelected = !state.appSettings.asrEngine.isWhisper,
+                    indicTransSelected = !state.appSettings.translationMode.supportsNonEnglish,
                     enabled = !state.isBusy,
                     onSelect = onSelectLanguage
                 )
@@ -252,7 +277,7 @@ fun MainScreen(
                         startedAtMs = state.startedAtMs,
                         isBusy = state.isBusy,
                         steps = state.steps,
-                        detail = state.statusDetail,
+                        detail = if (!state.detectedLanguageLabel.isNullOrBlank()) "${state.detectedLanguageLabel} • ${state.statusDetail}" else state.statusDetail,
                         liveOriginalLine = state.liveOriginalLine,
                         liveHindiLine = state.liveHindiLine,
                         segmentCount = state.segments.size,
@@ -352,7 +377,7 @@ private fun AppHeader(
                     Spacer(Modifier.width(8.dp))
                     Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
                         Text(
-                            text = "v1.4.2",
+                            text = "v1.5.0",
                             color = AccentTeal,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -933,7 +958,9 @@ private fun ModelDownloadRow(item: ModelDownloadItem) {
 private fun ErrorBanner(
     message: String,
     showSettingsAction: Boolean = false,
+    showNllbDownloadAction: Boolean = false,
     onOpenSettings: () -> Unit = {},
+    onDownloadNllb: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     Card(
@@ -951,15 +978,32 @@ private fun ErrorBanner(
                     Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(16.dp))
                 }
             }
-            if (showSettingsAction) {
+            if (showNllbDownloadAction || showSettingsAction) {
                 Spacer(Modifier.height(6.dp))
-                TextButton(
-                    onClick = onOpenSettings,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Download in Settings", color = AccentSaffron, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (showNllbDownloadAction) {
+                        Button(
+                            onClick = onDownloadNllb,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentSaffron, contentColor = Color(0xFF1A1004)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Download NLLB-200 (858 MB)", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+                    }
+                    if (showSettingsAction) {
+                        TextButton(
+                            onClick = onOpenSettings,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open Settings", color = AccentSaffron, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }
@@ -969,7 +1013,10 @@ private fun ErrorBanner(
 @Composable
 private fun LanguageSelectorCard(
     selected: SourceLanguage,
+    detectedLabel: String? = null,
     englishOnlyModelName: String? = null,
+    tinyAsrSelected: Boolean = false,
+    indicTransSelected: Boolean = false,
     enabled: Boolean,
     onSelect: (SourceLanguage) -> Unit
 ) {
@@ -980,16 +1027,47 @@ private fun LanguageSelectorCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = "Original video language → Hindi dub",
-                color = TextSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-            if (englishOnlyModelName != null && selected != SourceLanguage.ENGLISH) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Original video language → Hindi dub",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (!detectedLabel.isNullOrBlank()) {
+                    Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
+                        Text(
+                            text = detectedLabel,
+                            color = AccentTeal,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            if (englishOnlyModelName != null && selected != SourceLanguage.ENGLISH && selected != SourceLanguage.AUTO) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "$englishOnlyModelName supports English videos only. Pick a multilingual model (Whisper small / large-v3-turbo / TinyASR) for ${selected.displayName}.",
+                    text = "$englishOnlyModelName supports English videos only. Pick a multilingual ASR model (Whisper small / large-v3-turbo / TinyASR) for ${selected.displayName}.",
+                    color = AccentSaffron,
+                    fontSize = 11.sp
+                )
+            } else if (tinyAsrSelected && selected != SourceLanguage.AUTO && !selected.supportedByTinyAsr) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "TinyASR doesn't include ${selected.displayName}. Switch ASR to Whisper small multilingual or large-v3-turbo in Settings.",
+                    color = AccentSaffron,
+                    fontSize = 11.sp
+                )
+            } else if (indicTransSelected && selected != SourceLanguage.AUTO && !selected.supportedByIndicTransEnIndic && selected != SourceLanguage.HINDI) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "IndicTrans2 (en-indic) handles English → Hindi only. Pick NLLB-200 dist 600M, MADLAD-400 3B, ML Kit, or Online Hinglish for ${selected.displayName}.",
                     color = AccentSaffron,
                     fontSize = 11.sp
                 )
@@ -1411,11 +1489,11 @@ private fun HonestLimitsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        title = { Text("About HindiDub v1.4.2", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("About HindiDub v1.5.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("• ASR Catalog (heavy → light): Whisper large-v3-turbo (547 MB), small.en (181 MB), small multilingual (181 MB), base.en (57 MB, Recommended), tiny.en (31 MB), and TinyASR (default). whisper.cpp/Whisper: MIT, TinyASR: Apache-2.0.", color = TextSecondary, fontSize = 12.sp)
-                Text("• Translation Catalog (heavy → light): Qwen3-4B (2.50 GB), Qwen3-1.7B (1.19 GB), Qwen2.5-1.5B (1.04 GB), Qwen3-0.6B Q8_0 (610 MB, Recommended), Qwen2.5-0.5B (469 MB, Fastest Hinglish), and ML Kit (default). llama.cpp: MIT, Qwen2.5/3: Apache-2.0.", color = TextSecondary, fontSize = 12.sp)
+                Text("• Translation Catalog (exact → light): IndicTrans2 1B (1.08 GB, MIT), IndicTrans2 dist 200M (276 MB, Recommended default, MIT), NLLB-200 dist 600M (858 MB, 200 langs, CC BY-NC 4.0 — non-commercial use only), MADLAD-400 3B (3.06 GB, Apache-2.0), ML Kit Translate (fast fallback), and Online Hinglish (Groq / Gemini with your own encrypted free key).", color = TextSecondary, fontSize = 12.sp)
                 Text("• Neural Hindi voices run offline via sherpa-onnx v2.0.4: Piper Rohan (64 MB), Kokoro-82M (334 MB), Supertonic 3 int8 (123 MB).", color = TextSecondary, fontSize = 12.sp)
                 Text("• Generated Hindi audio is machine-generated synthetic speech.", color = AccentSaffron, fontSize = 12.sp)
                 Text("• YouTube extraction can break when YouTube changes things; local gallery video dubbing always works.", color = TextSecondary, fontSize = 12.sp)

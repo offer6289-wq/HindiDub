@@ -124,9 +124,9 @@ enum class AsrEngineId(
 }
 
 /**
- * LIST B — Ranked heaviest / best quality (rank 1) -> lightest / fastest (rank 6).
- * IDs for existing v1.3.0 entries (`qwen_hinglish`, `mlkit_hi`) are preserved unchanged.
- * Qwen2.5-3B is intentionally excluded (non-commercial license).
+ * Dedicated Translation Catalog — ranked most powerful / exact (rank 1) -> lightest / fastest (rank 6).
+ * Qwen LLMs are completely removed (they invented lines). Any legacy saved Qwen ID automatically
+ * migrates to [INDICTRANS2_200M].
  */
 enum class TranslationModeId(
     val rank: Int,
@@ -141,106 +141,111 @@ enum class TranslationModeId(
     val requiresDownload: Boolean,
     val isRecommended: Boolean = false,
     val recommendedBadgeText: String = "Recommended",
-    val optionalModelId: OptionalEngineModelId? = null,
-    val estimateRealTimeFactor: Float = 0.05f
+    val mtBundleId: com.hindidub.app.model.MtModelBundleId? = null,
+    val isOnline: Boolean = false,
+    val estimateRealTimeFactor: Float = 0.08f
 ) {
-    QWEN3_4B(
+    INDICTRANS2_1B(
         rank = 1,
-        id = "qwen3_4b",
-        displayName = "Qwen3-4B (Q4_K_M)",
-        shortName = "Qwen3 4B Hinglish",
-        qualityLabel = "Best",
-        speedLabel = "Bahut slow",
-        languageLabel = "Hinglish (Devanagari)",
-        description = "Sabse best quality, bahut slow, zyada RAM chahiye (6+ GB free ideal).",
-        approxSizeLabel = "2.50 GB",
+        id = "indictrans2_1b",
+        displayName = "IndicTrans2 1B (ONNX int8)",
+        shortName = "IndicTrans2 1B",
+        qualityLabel = "Best Hindi",
+        speedLabel = "Slow",
+        languageLabel = "English → Hindi (MIT)",
+        description = "Most exact Hindi translation (ai4bharat/indictrans2-en-indic-1B public ONNX mirror). Heavy on RAM.",
+        approxSizeLabel = "1.08 GB",
         requiresDownload = true,
-        optionalModelId = OptionalEngineModelId.QWEN3_4B,
-        estimateRealTimeFactor = 2.8f
+        mtBundleId = com.hindidub.app.model.MtModelBundleId.INDICTRANS2_1B,
+        estimateRealTimeFactor = 0.45f
     ),
-    QWEN3_17B(
+    INDICTRANS2_200M(
         rank = 2,
-        id = "qwen3_17b",
-        displayName = "Qwen3-1.7B (Q4_K_M)",
-        shortName = "Qwen3 1.7B Hinglish",
+        id = "indictrans2_200m",
+        displayName = "IndicTrans2 dist 200M (Default)",
+        shortName = "IndicTrans2 200M",
         qualityLabel = "Bahut achhi",
-        speedLabel = "Slow",
-        languageLabel = "Hinglish (Devanagari)",
-        description = "Newer Qwen3 family (thinking off) with stronger Hinglish than Qwen2.5-1.5B.",
-        approxSizeLabel = "1.19 GB",
-        requiresDownload = true,
-        optionalModelId = OptionalEngineModelId.QWEN3_17B,
-        estimateRealTimeFactor = 1.25f
-    ),
-    QWEN_HINGLISH(
-        rank = 3,
-        id = "qwen_hinglish",
-        displayName = "Qwen2.5-1.5B-Instruct (Q4_K_M)",
-        shortName = "Qwen 1.5B Hinglish",
-        qualityLabel = "Achhi",
-        speedLabel = "Slow",
-        languageLabel = "Hinglish (Devanagari)",
-        description = "Existing Hinglish model kept for compatibility; slower on phones.",
-        approxSizeLabel = "1.04 GB",
-        requiresDownload = true,
-        optionalModelId = OptionalEngineModelId.QWEN_HINGLISH,
-        estimateRealTimeFactor = 1.15f
-    ),
-    QWEN3_06B(
-        rank = 4,
-        id = "qwen3_06b",
-        displayName = "Qwen3-0.6B (Q8_0)",
-        shortName = "Qwen3 0.6B Hinglish",
-        qualityLabel = "Achhi",
-        speedLabel = "Medium-Fast",
-        languageLabel = "Hinglish (Devanagari)",
-        description = "Official Qwen3 0.6B Q8_0 (thinking off) — great balance for everyday phones.",
-        approxSizeLabel = "610 MB",
+        speedLabel = "Fast",
+        languageLabel = "English → Hindi (MIT)",
+        description = "Recommended default: exact Hindi translation, fast and light on phones.",
+        approxSizeLabel = "276 MB",
         requiresDownload = true,
         isRecommended = true,
         recommendedBadgeText = "Recommended",
-        optionalModelId = OptionalEngineModelId.QWEN3_06B,
+        mtBundleId = com.hindidub.app.model.MtModelBundleId.INDICTRANS2_200M,
+        estimateRealTimeFactor = 0.14f
+    ),
+    NLLB_200_600M(
+        rank = 3,
+        id = "nllb_200_600m",
+        displayName = "NLLB-200 dist 600M",
+        shortName = "NLLB-200 600M",
+        qualityLabel = "Achhi (200 langs)",
+        speedLabel = "Medium",
+        languageLabel = "200 langs → Hindi • CC BY-NC 4.0",
+        description = "Use for Japanese, Chinese, Korean, Spanish, Russian, Arabic & Indian languages. Non-commercial use only.",
+        approxSizeLabel = "858 MB",
+        requiresDownload = true,
+        mtBundleId = com.hindidub.app.model.MtModelBundleId.NLLB_200_600M,
         estimateRealTimeFactor = 0.55f
     ),
-    QWEN25_05B(
-        rank = 5,
-        id = "qwen25_05b",
-        displayName = "Qwen2.5-0.5B-Instruct (Q4_K_M)",
-        shortName = "Qwen 0.5B Hinglish",
-        qualityLabel = "Theek-thaak",
-        speedLabel = "Fast",
-        languageLabel = "Hinglish (Devanagari)",
-        description = "Sabse fast Hinglish model; lightest LLM, lower accuracy than bigger Qwen.",
-        approxSizeLabel = "469 MB",
+    MADLAD_400_3B(
+        rank = 4,
+        id = "madlad_400_3b",
+        displayName = "MADLAD-400 3B (Quantized)",
+        shortName = "MADLAD-400 3B",
+        qualityLabel = "Best (400+ langs)",
+        speedLabel = "Bahut slow",
+        languageLabel = "400+ langs → Hindi (Apache-2.0)",
+        description = "Optional heaviest all-language option (~3 GB download, slow on phones, high RAM).",
+        approxSizeLabel = "3.06 GB",
         requiresDownload = true,
-        isRecommended = true,
-        recommendedBadgeText = "Sabse fast Hinglish",
-        optionalModelId = OptionalEngineModelId.QWEN25_05B,
-        estimateRealTimeFactor = 0.42f
+        mtBundleId = com.hindidub.app.model.MtModelBundleId.MADLAD_400_3B,
+        estimateRealTimeFactor = 2.4f
     ),
     MLKIT_HINDI(
-        rank = 6,
+        rank = 5,
         id = "mlkit_hi",
-        displayName = "ML Kit Normal Hindi (Default)",
+        displayName = "ML Kit Translate",
         shortName = "ML Kit",
-        qualityLabel = "Achhi (Formal)",
+        qualityLabel = "Theek-thaak (Formal)",
         speedLabel = "Sabse fast",
-        languageLabel = "Formal/shuddh Hindi",
-        description = "No big download, instant offline formal/shuddh Hindi translation.",
+        languageLabel = "Many langs → Hindi",
+        description = "Lightest & fastest offline fallback (~30 MB pack). Formal Hindi.",
         approxSizeLabel = "~30 MB pack",
         requiresDownload = false,
         estimateRealTimeFactor = 0.04f
+    ),
+    ONLINE_HINGLISH(
+        rank = 6,
+        id = "online_hinglish",
+        displayName = "Online Hinglish (Free API)",
+        shortName = "Online Hinglish",
+        qualityLabel = "Exact Hinglish",
+        speedLabel = "Fast (Internet)",
+        languageLabel = "All langs → Roman Hinglish",
+        description = "Groq or Gemini with your own free key (encrypted on phone). Auto-falls back offline on limit/no net.",
+        approxSizeLabel = "0 MB",
+        requiresDownload = false,
+        isOnline = true,
+        estimateRealTimeFactor = 0.08f
     );
 
-    val isQwen: Boolean
-        get() = optionalModelId != null
+    val isOnnxMt: Boolean
+        get() = mtBundleId != null
 
-    val isQwen3: Boolean
-        get() = optionalModelId?.isQwen3 == true
+    val supportsNonEnglish: Boolean
+        get() = this != INDICTRANS2_1B && this != INDICTRANS2_200M
 
     companion object {
-        fun fromId(id: String?): TranslationModeId =
-            entries.firstOrNull { it.id == id } ?: MLKIT_HINDI
+        private val LEGACY_QWEN_IDS = setOf(
+            "qwen3_4b", "qwen3_17b", "qwen_hinglish", "qwen25_15b_hinglish", "qwen3_06b", "qwen25_05b"
+        )
+
+        fun fromId(id: String?): TranslationModeId {
+            if (id == null || id in LEGACY_QWEN_IDS) return INDICTRANS2_200M
+            return entries.firstOrNull { it.id == id } ?: INDICTRANS2_200M
+        }
     }
 }
 
@@ -402,7 +407,8 @@ object TtsSpeakers {
 
 data class AppSettings(
     val asrEngine: AsrEngineId = AsrEngineId.TINYASR,
-    val translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI,
+    val translationMode: TranslationModeId = TranslationModeId.INDICTRANS2_200M,
+    val onlineProvider: com.hindidub.app.translate.OnlineHinglishProvider = com.hindidub.app.translate.OnlineHinglishProvider.GROQ,
     val selectedTtsModel: TtsModelId = TtsModelId.PIPER,
     val kokoroSpeakerId: Int = 33, // hm_omega (Hindi Male)
     val supertonicSpeakerId: Int = 5, // M1 (Male)
@@ -411,7 +417,11 @@ data class AppSettings(
     val saveFolderUri: String? = null,
     val saveFolderLabel: String? = null
 ) {
-    fun modeSummaryShort(): String = "${asrEngine.shortName} + ${translationMode.shortName}"
+    fun modeSummaryShort(): String = if (translationMode.isOnline) {
+        "${asrEngine.shortName} + ${onlineProvider.displayName} Hinglish"
+    } else {
+        "${asrEngine.shortName} + ${translationMode.shortName}"
+    }
 
     fun activeSpeakerId(): Int = when (selectedTtsModel) {
         TtsModelId.PIPER -> 0

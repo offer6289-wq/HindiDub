@@ -30,13 +30,28 @@ class HindiTranslator {
     private var cachedTranslator: Translator? = null
 
     fun mapToMlKitLanguage(source: SourceLanguage): String = when (source) {
-        SourceLanguage.ENGLISH -> TranslateLanguage.ENGLISH
+        SourceLanguage.AUTO, SourceLanguage.ENGLISH -> TranslateLanguage.ENGLISH
         SourceLanguage.HINDI -> TranslateLanguage.HINDI
+        SourceLanguage.CHINESE -> TranslateLanguage.CHINESE
+        SourceLanguage.JAPANESE -> TranslateLanguage.JAPANESE
+        SourceLanguage.KOREAN -> TranslateLanguage.KOREAN
         SourceLanguage.SPANISH -> TranslateLanguage.SPANISH
+        SourceLanguage.RUSSIAN -> TranslateLanguage.RUSSIAN
+        SourceLanguage.ARABIC -> TranslateLanguage.ARABIC
         SourceLanguage.PORTUGUESE -> TranslateLanguage.PORTUGUESE
         SourceLanguage.ITALIAN -> TranslateLanguage.ITALIAN
         SourceLanguage.FRENCH -> TranslateLanguage.FRENCH
         SourceLanguage.GERMAN -> TranslateLanguage.GERMAN
+        SourceLanguage.TAMIL -> TranslateLanguage.TAMIL
+        SourceLanguage.BENGALI -> TranslateLanguage.BENGALI
+        SourceLanguage.MARATHI -> TranslateLanguage.MARATHI
+        SourceLanguage.TELUGU -> TranslateLanguage.TELUGU
+        SourceLanguage.GUJARATI -> TranslateLanguage.GUJARATI
+        SourceLanguage.KANNADA -> TranslateLanguage.KANNADA
+        SourceLanguage.URDU -> TranslateLanguage.URDU
+        SourceLanguage.MALAYALAM, SourceLanguage.PUNJABI -> throw IOException(
+            "ML Kit does not support ${source.displayName}. Choose NLLB-200 dist 600M, MADLAD-400 3B, or Online Hinglish."
+        )
     }
 
     suspend fun isModelReady(source: SourceLanguage): Boolean = withContext(Dispatchers.IO) {

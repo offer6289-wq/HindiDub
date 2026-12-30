@@ -12,7 +12,7 @@ import com.hindidub.app.cache.CachedTranscriptEntry
 import com.hindidub.app.cache.TranscriptCache
 import com.hindidub.app.media.AudioOnlyExporter
 import com.hindidub.app.media.VideoMuxerEngine
-import com.hindidub.app.model.OptionalEngineModelId
+import com.hindidub.app.model.MtModelManager
 import com.hindidub.app.model.OptionalEngineModelManager
 import com.hindidub.app.model.PipelinePlan
 import com.hindidub.app.model.PipelineStage
@@ -21,13 +21,15 @@ import com.hindidub.app.model.SavedDubResult
 import com.hindidub.app.model.SourceLanguage
 import com.hindidub.app.model.StepState
 import com.hindidub.app.model.TranscriptSegment
+import com.hindidub.app.service.DubbingSessionBus
 import com.hindidub.app.settings.AppSettings
-import com.hindidub.app.settings.AsrEngineId
 import com.hindidub.app.settings.OutputMode
 import com.hindidub.app.settings.TranslationModeId
 import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.translate.HindiTranslator
-import com.hindidub.app.translate.QwenHinglishTranslator
+import com.hindidub.app.translate.LanguageDetector
+import com.hindidub.app.translate.MtOnnxTranslator
+import com.hindidub.app.translate.OnlineHinglishTranslator
 import com.hindidub.app.translate.RomanToDevanagari
 import com.hindidub.app.tts.SherpaHindiTtsEngine
 import com.hindidub.app.tts.TtsModelManager
@@ -49,12 +51,15 @@ interface PipelineCallbacks {
     fun onSegmentsUpdated(segments: List<TranscriptSegment>)
     fun onLiveLines(original: String? = null, hindi: String? = null)
     fun onActiveTranslatingSegment(segmentIndex: Int?) {}
+    fun onDetectedLanguage(label: String?) {}
+    fun onTranslationNotice(notice: String?) {}
 }
 
 /**
- * Complete HindiDub pipeline supporting all 4 combinations of:
- * - ASR: TinyASR (default) or Whisper small.en
- * - Translation: ML Kit Normal Hindi (default) or Qwen2.5-1.5B Hinglish
+ * Complete HindiDub pipeline supporting:
+ * - ASR: TinyASR (default) or Whisper catalog (large-v3-turbo, small.en, small, base.en, tiny.en)
+ * - Translation: Dedicated MT catalog (IndicTrans2 1B, IndicTrans2 200M, NLLB-200 600M, MADLAD-400 3B, ML Kit)
+ *   + optional Online Hinglish (Groq / Gemini with user's encrypted free key)
  *
  * Enforces strict single-heavy-model RAM safety:
  *   ASR -> unload -> Translation -> unload -> TTS -> unload
@@ -64,7 +69,9 @@ class DubbingPipeline(
     private val transcriber: TinyAsrTranscriber,
     private val whisperTranscriber: WhisperTranscriber,
     private val translator: HindiTranslator,
-    private val qwenTranslator: QwenHinglishTranslator,
+    private val mtOnnxTranslator: MtOnnxTranslator,
+    private val mtModelManager: MtModelManager,
+    private val onlineHinglishTranslator: OnlineHinglishTranslator,
     private val optionalModelManager: OptionalEngineModelManager,
     private val ttsModelManager: TtsModelManager,
     private val ttsEngine: SherpaHindiTtsEngine,
@@ -146,7 +153,7 @@ class DubbingPipeline(
         } finally {
             transcriber.releaseModel()
             whisperTranscriber.releaseModel()
-            qwenTranslator.releaseModel()
+            mtOnnxTranslator.releaseModel()
             ttsEngine.release()
             runCatching { jobTempDir.deleteRecursively() }
         }
@@ -218,7 +225,7 @@ class DubbingPipeline(
         } finally {
             transcriber.releaseModel()
             whisperTranscriber.releaseModel()
-            qwenTranslator.releaseModel()
+            mtOnnxTranslator.releaseModel()
             ttsEngine.release()
             runCatching { jobTempDir.deleteRecursively() }
         }
@@ -235,10 +242,10 @@ class DubbingPipeline(
         } else {
             "Listening / extracting text (TinyASR)"
         }
-        val translateStepLabel = if (settings.translationMode.isQwen) {
-            "Hinglish me translate ho raha hai (${settings.translationMode.shortName})…"
-        } else {
-            "Translating to Hindi (ML Kit)"
+        val translateStepLabel = when {
+            settings.translationMode.isOnline -> "Online Hinglish (${settings.onlineProvider.displayName})"
+            settings.translationMode.isOnnxMt -> "Translating (${settings.translationMode.shortName})"
+            else -> "Translating to Hindi (ML Kit)"
         }
         return PipelinePlan.buildSteps(
             needsTtsModelDownload = needsModelDownload,
@@ -253,7 +260,7 @@ class DubbingPipeline(
     }
 
     /**
-     * Never silently substitutes another engine if the user explicitly chose a Whisper or Qwen model.
+     * Never silently substitutes another engine if the user explicitly chose an ASR/MT model.
      */
     private fun validateOptionalModesBeforeStart(settings: AppSettings, sourceLanguage: SourceLanguage) {
         val asrOpt = settings.asrEngine.optionalModelId
@@ -261,17 +268,23 @@ class DubbingPipeline(
             if (!optionalModelManager.isDownloaded(asrOpt)) {
                 throw IOException("${settings.asrEngine.displayName} (${asrOpt.sizeLabel}) is not downloaded yet. Download it in Settings or switch to TinyASR.")
             }
-            if (settings.asrEngine.englishOnly && sourceLanguage != SourceLanguage.ENGLISH) {
-                throw IOException("${settings.asrEngine.displayName} is for English videos only. Pick English or switch to a multilingual model (Whisper small / large-v3-turbo / TinyASR).")
+            if (settings.asrEngine.englishOnly && sourceLanguage != SourceLanguage.ENGLISH && sourceLanguage != SourceLanguage.AUTO) {
+                throw IOException("${settings.asrEngine.displayName} is for English videos only. Pick English/Auto or switch to a multilingual model (Whisper small / large-v3-turbo / TinyASR).")
             }
             checkFreeRam(asrOpt.minFreeRamMb, settings.asrEngine.displayName)
+        } else if (sourceLanguage != SourceLanguage.AUTO && !sourceLanguage.supportedByTinyAsr) {
+            throw IOException("TinyASR does not support ${sourceLanguage.displayName}. Switch ASR to Whisper small multilingual or Whisper large-v3-turbo in Settings.")
         }
-        val trOpt = settings.translationMode.optionalModelId
-        if (trOpt != null) {
-            if (!optionalModelManager.isDownloaded(trOpt)) {
-                throw IOException("${settings.translationMode.displayName} (${trOpt.sizeLabel}) is not downloaded yet. Download it in Settings or switch to ML Kit Normal Hindi.")
+
+        val bundle = settings.translationMode.mtBundleId
+        if (bundle != null) {
+            if (!mtModelManager.isDownloaded(bundle)) {
+                throw IOException("${settings.translationMode.displayName} (${bundle.sizeLabel}) is not downloaded yet. Download it in Settings or pick ML Kit Translate.")
             }
-            checkFreeRam(trOpt.minFreeRamMb, settings.translationMode.displayName)
+            if (sourceLanguage != SourceLanguage.AUTO && !settings.translationMode.supportsNonEnglish && !sourceLanguage.supportedByIndicTransEnIndic) {
+                throw IOException("${settings.translationMode.shortName} supports English → Hindi only. For ${sourceLanguage.displayName}, select NLLB-200 dist 600M (858 MB), MADLAD-400 3B, ML Kit, or Online Hinglish.")
+            }
+            checkFreeRam(bundle.minFreeRamMb, settings.translationMode.displayName)
         }
     }
 
@@ -349,6 +362,7 @@ class DubbingPipeline(
                         callbacks.onLiveLines(original = seg.text)
                     }
 
+                    var whisperDetectedCode: String? = null
                     val rawSegments = try {
                         if (settings.asrEngine.isWhisper) {
                             whisperTranscriber.transcribeVideo(
@@ -357,12 +371,21 @@ class DubbingPipeline(
                                 sourceLanguage = sourceLanguage,
                                 durationMs = durationMs,
                                 onStage = onAsrStage,
-                                onSegment = onAsrSeg
+                                onSegment = onAsrSeg,
+                                onDetectedLanguage = { code ->
+                                    whisperDetectedCode = code
+                                    SourceLanguage.fromCodeOrNull(code)?.let { detLang ->
+                                        if (detLang != SourceLanguage.AUTO) {
+                                            callbacks.onDetectedLanguage("Detected: ${detLang.displayName}")
+                                        }
+                                    }
+                                }
                             )
                         } else {
+                            val tinyLang = if (sourceLanguage == SourceLanguage.AUTO) SourceLanguage.ENGLISH else sourceLanguage
                             transcriber.transcribeVideo(
                                 uri = audioUri,
-                                language = sourceLanguage,
+                                language = tinyLang,
                                 durationMs = durationMs,
                                 onStage = onAsrStage,
                                 onSegment = onAsrSeg
@@ -383,6 +406,12 @@ class DubbingPipeline(
                     }
 
                     val merged = SegmentMerger.mergeShortSegments(rawSegments)
+                    if (sourceLanguage == SourceLanguage.AUTO && whisperDetectedCode != null) {
+                        callbacks.onDetectedLanguage(
+                            LanguageDetector.detect(whisperDetectedCode, merged.take(10).joinToString(" ") { it.text })
+                                .language?.let { "Detected: ${it.displayName}" }
+                        )
+                    }
                     callbacks.onStepUpdate(
                         PipelinePlan.STEP_LISTEN_ASR,
                         StepState.DONE,
@@ -406,69 +435,148 @@ class DubbingPipeline(
 
                 currentCoroutineContext().ensureActive()
 
-                // Step 2: Translate (ML Kit Normal Hindi OR any Qwen2.5/Qwen3 Hinglish model)
-                val startDetail = if (settings.translationMode.isQwen) {
-                    "Loading ${settings.translationMode.shortName}…"
+                // Resolve effective source language (Auto -> detected; ask user if unsure)
+                val effectiveSource: SourceLanguage = if (sourceLanguage == SourceLanguage.AUTO) {
+                    val sampleText = mergedSegments.take(12).joinToString(" ") { it.text }
+                    val existingLabel = DubbingSessionBus.state.value.detectedLanguageLabel
+                    val codeHint = existingLabel
+                        ?.removePrefix("Detected:")
+                        ?.trim()
+                        ?.let { name -> SourceLanguage.entries.firstOrNull { it.displayName == name }?.code }
+                    val det = LanguageDetector.detect(codeHint, sampleText)
+                    if (!det.isConfident || det.language == null) {
+                        throw IOException(
+                            "Could not auto-detect the video language confidently. Please pick the source language manually (English, Japanese, Chinese, Korean, etc.)."
+                        )
+                    }
+                    callbacks.onDetectedLanguage("Detected: ${det.language.displayName}")
+                    det.language
                 } else {
-                    "Translating ${mergedSegments.size} lines..."
+                    sourceLanguage
+                }
+
+                // Smart routing check: warn clearly if selected model does not support detected language
+                if (!settings.translationMode.supportsNonEnglish && !effectiveSource.supportedByIndicTransEnIndic && effectiveSource != SourceLanguage.HINDI) {
+                    throw IOException(
+                        "Detected ${effectiveSource.displayName}, but ${settings.translationMode.shortName} translates English → Hindi only. Open Settings and pick NLLB-200 dist 600M (858 MB), MADLAD-400 3B, ML Kit, or Online Hinglish."
+                    )
+                }
+
+                // Step 2: Dedicated MT (IndicTrans2 1B / 200M, NLLB-200 600M, MADLAD-400 3B, ML Kit) or Online Hinglish
+                callbacks.onTranslationNotice(null)
+                val startDetail = when {
+                    settings.translationMode.isOnline -> "Connecting to ${settings.onlineProvider.displayName}…"
+                    settings.translationMode.isOnnxMt -> "Loading ${settings.translationMode.shortName}…"
+                    else -> "Translating ${mergedSegments.size} lines (${effectiveSource.displayName} → Hindi)..."
                 }
                 callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, startDetail, 0f)
                 callbacks.onStage(PipelineStage.TRANSLATING, 0f, startDetail)
 
                 val translated: List<TranscriptSegment>
                 val doneDetail: String
-                if (settings.translationMode.isQwen) {
-                    val liveSegments = mergedSegments.toMutableList()
-                    val stats = try {
-                        qwenTranslator.translateSegments(
+                val liveSegments = mergedSegments.toMutableList()
+                val bundle = settings.translationMode.mtBundleId
+
+                when {
+                    settings.translationMode.isOnline -> {
+                        val fallbackBundle = com.hindidub.app.model.MtModelBundleId.INDICTRANS2_200M
+                            .takeIf { effectiveSource.supportedByIndicTransEnIndic && mtModelManager.isDownloaded(it) }
+                            ?: com.hindidub.app.model.MtModelBundleId.NLLB_200_600M.takeIf { mtModelManager.isDownloaded(it) }
+                        val fallbackLabel = fallbackBundle?.let {
+                            if (it == com.hindidub.app.model.MtModelBundleId.INDICTRANS2_200M) "IndicTrans2 200M" else "NLLB-200 600M"
+                        } ?: "ML Kit"
+
+                        val res = try {
+                            onlineHinglishTranslator.translateSegments(
+                                segments = mergedSegments,
+                                provider = settings.onlineProvider,
+                                source = effectiveSource,
+                                fallbackLabel = fallbackLabel,
+                                offlineFallback = { seg ->
+                                    if (fallbackBundle != null) {
+                                        mtOnnxTranslator.translateSingle(seg.text, fallbackBundle, effectiveSource)
+                                    } else {
+                                        translator.translateSingle(seg.text, effectiveSource)
+                                    }
+                                },
+                                onSegmentStart = { idx1, total, seg ->
+                                    val frac = (idx1 - 1).toFloat() / total.coerceAtLeast(1).toFloat()
+                                    val detail = "Translate ho raha hai: $idx1 / $total"
+                                    callbacks.onActiveTranslatingSegment(seg.index)
+                                    callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
+                                    callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
+                                    callbacks.onLiveLines(original = seg.text, hindi = "translate ho raha hai...")
+                                },
+                                onSegmentDone = { idx1, total, updatedSeg ->
+                                    liveSegments[idx1 - 1] = updatedSeg
+                                    val frac = idx1.toFloat() / total.coerceAtLeast(1).toFloat()
+                                    val detail = "${settings.onlineProvider.displayName}: $idx1 / $total"
+                                    callbacks.onSegmentsUpdated(liveSegments.toList())
+                                    callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
+                                    callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
+                                    callbacks.onLiveLines(original = updatedSeg.text, hindi = updatedSeg.translatedText.orEmpty())
+                                }
+                            )
+                        } finally {
+                            callbacks.onActiveTranslatingSegment(null)
+                            mtOnnxTranslator.releaseModel()
+                        }
+                        translated = res.segments
+                        if (!res.fallbackNotice.isNullOrBlank()) {
+                            callbacks.onTranslationNotice(res.fallbackNotice)
+                        }
+                        doneDetail = if (res.fallbackNotice != null) {
+                            "${translated.size} lines (${res.fallbackNotice})"
+                        } else {
+                            "${translated.size} lines (${settings.onlineProvider.displayName} Hinglish)"
+                        }
+                    }
+
+                    bundle != null -> {
+                        translated = try {
+                            mtOnnxTranslator.translateSegments(
+                                segments = mergedSegments,
+                                bundle = bundle,
+                                source = effectiveSource,
+                                onSegmentStart = { idx1, total, seg ->
+                                    val frac = (idx1 - 1).toFloat() / total.coerceAtLeast(1).toFloat()
+                                    val detail = "Translate ho raha hai: $idx1 / $total"
+                                    callbacks.onActiveTranslatingSegment(seg.index)
+                                    callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
+                                    callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
+                                    callbacks.onLiveLines(original = seg.text, hindi = "translate ho raha hai...")
+                                },
+                                onSegmentDone = { idx1, total, updatedSeg ->
+                                    liveSegments[idx1 - 1] = updatedSeg
+                                    val frac = idx1.toFloat() / total.coerceAtLeast(1).toFloat()
+                                    val detail = "${settings.translationMode.shortName}: $idx1 / $total"
+                                    callbacks.onSegmentsUpdated(liveSegments.toList())
+                                    callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
+                                    callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
+                                    callbacks.onLiveLines(original = updatedSeg.text, hindi = updatedSeg.translatedText.orEmpty())
+                                }
+                            )
+                        } finally {
+                            callbacks.onActiveTranslatingSegment(null)
+                            mtOnnxTranslator.releaseModel()
+                        }
+                        doneDetail = "${translated.size} lines (${settings.translationMode.shortName})"
+                    }
+
+                    else -> {
+                        translated = translator.translateSegments(
                             segments = mergedSegments,
-                            translationMode = settings.translationMode,
-                            source = sourceLanguage,
-                            onSegmentStart = { idx1, total, seg ->
-                                val frac = (idx1 - 1).toFloat() / total.coerceAtLeast(1).toFloat()
-                                val detail = "Translate ho raha hai: $idx1 / $total"
-                                callbacks.onActiveTranslatingSegment(seg.index)
+                            source = effectiveSource,
+                            onProgress = { done, total, latestHindi ->
+                                val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                                val detail = "Translating: $done / $total"
                                 callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
                                 callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
-                                callbacks.onLiveLines(original = seg.text, hindi = "translate ho raha hai...")
-                            },
-                            onSegmentDone = { idx1, total, updatedSeg ->
-                                liveSegments[idx1 - 1] = updatedSeg
-                                val frac = idx1.toFloat() / total.coerceAtLeast(1).toFloat()
-                                val detail = "${settings.translationMode.shortName}: $idx1 / $total"
-                                callbacks.onSegmentsUpdated(liveSegments.toList())
-                                callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
-                                callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
-                                callbacks.onLiveLines(
-                                    original = updatedSeg.text,
-                                    hindi = updatedSeg.translatedText.orEmpty()
-                                )
+                                if (latestHindi.isNotBlank()) callbacks.onLiveLines(hindi = latestHindi)
                             }
                         )
-                    } finally {
-                        callbacks.onActiveTranslatingSegment(null)
-                        // Unload Qwen LLM RAM before TTS model loads
-                        qwenTranslator.releaseModel()
+                        doneDetail = "${translated.size} lines (ML Kit)"
                     }
-                    translated = stats.segments
-                    doneDetail = if (stats.mlKitFallbackCount > 0) {
-                        "${translated.size} lines (${stats.mlKitFallbackCount} ML Kit fallback)"
-                    } else {
-                        "${translated.size} lines (${settings.translationMode.shortName})"
-                    }
-                } else {
-                    translated = translator.translateSegments(
-                        segments = mergedSegments,
-                        source = sourceLanguage,
-                        onProgress = { done, total, latestHindi ->
-                            val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
-                            val detail = "Translating: $done / $total"
-                            callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
-                            callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
-                            if (latestHindi.isNotBlank()) callbacks.onLiveLines(hindi = latestHindi)
-                        }
-                    )
-                    doneDetail = "${translated.size} lines (ML Kit)"
                 }
 
                 callbacks.onActiveTranslatingSegment(null)

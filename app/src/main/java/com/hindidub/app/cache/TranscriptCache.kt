@@ -27,7 +27,7 @@ data class CachedTranscriptEntry(
  * Pure Kotlin cache key builder so mode isolation is unit-testable on the JVM.
  */
 object TranscriptCacheKeys {
-    const val CACHE_VERSION = "v2_roman_noex"
+    const val CACHE_VERSION = "v3_dedicated_mt"
 
     fun forYouTube(
         normalizedWatchUrl: String,

@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // Permanent package ID — never add .debug or any suffix so updates install in place.
-        versionCode = 12
-        versionName = "1.4.2"
+        versionCode = 13
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

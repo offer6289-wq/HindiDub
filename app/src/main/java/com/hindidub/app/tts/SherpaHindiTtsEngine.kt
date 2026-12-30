@@ -98,7 +98,10 @@ object TtsEngineHelpers {
                     detail.contains("Kokoro", ignoreCase = true) ||
                     detail.contains("Supertonic", ignoreCase = true) ||
                     detail.contains("Whisper", ignoreCase = true) ||
-                    detail.contains("Qwen", ignoreCase = true) ||
+                    detail.contains("IndicTrans", ignoreCase = true) ||
+                    detail.contains("NLLB", ignoreCase = true) ||
+                    detail.contains("MADLAD", ignoreCase = true) ||
+                    detail.contains("auto-detect", ignoreCase = true) ||
                     detail.contains("Hinglish", ignoreCase = true) ||
                     detail.contains("RAM", ignoreCase = true) ||
                     detail.contains("English", ignoreCase = true) ||

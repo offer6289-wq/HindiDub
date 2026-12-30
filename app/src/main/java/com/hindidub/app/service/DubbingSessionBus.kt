@@ -20,6 +20,8 @@ data class DubbingSessionSnapshot(
     val steps: List<PipelineStepItem> = emptyList(),
     val liveOriginalLine: String = "",
     val liveHindiLine: String = "",
+    val detectedLanguageLabel: String? = null,
+    val translationNotice: String? = null,
     val activeTranslatingIndex: Int? = null,
     val segments: List<TranscriptSegment> = emptyList(),
     val savedResult: SavedDubResult? = null,
@@ -94,6 +96,14 @@ object DubbingSessionBus {
                 liveHindiLine = hindi ?: it.liveHindiLine
             )
         }
+    }
+
+    fun setDetectedLanguage(label: String?) {
+        _state.update { it.copy(detectedLanguageLabel = label) }
+    }
+
+    fun setTranslationNotice(notice: String?) {
+        _state.update { it.copy(translationNotice = notice) }
     }
 
     fun appendSegment(segment: TranscriptSegment) {

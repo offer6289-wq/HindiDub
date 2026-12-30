@@ -21,6 +21,7 @@ import com.hindidub.app.asr.WhisperTranscriber
 import com.hindidub.app.cache.TranscriptCache
 import com.hindidub.app.dub.DubbingPipeline
 import com.hindidub.app.dub.PipelineCallbacks
+import com.hindidub.app.model.MtModelManager
 import com.hindidub.app.model.OptionalEngineModelManager
 import com.hindidub.app.model.PipelineStage
 import com.hindidub.app.model.PipelineStepItem
@@ -29,8 +30,10 @@ import com.hindidub.app.model.SourceLanguage
 import com.hindidub.app.model.StepState
 import com.hindidub.app.model.TranscriptSegment
 import com.hindidub.app.settings.SettingsStore
+import com.hindidub.app.translate.EncryptedApiKeyStore
 import com.hindidub.app.translate.HindiTranslator
-import com.hindidub.app.translate.QwenHinglishTranslator
+import com.hindidub.app.translate.MtOnnxTranslator
+import com.hindidub.app.translate.OnlineHinglishTranslator
 import com.hindidub.app.tts.SherpaHindiTtsEngine
 import com.hindidub.app.tts.TtsModelManager
 import kotlinx.coroutines.CancellationException
@@ -43,7 +46,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Foreground service executing HindiDub jobs (local or YouTube, TinyASR or Whisper,
- * ML Kit or Qwen Hinglish, Audio-Only or MP4 Video) reliably for 1-3 hour inputs.
+ * IndicTrans2 / NLLB-200 / MADLAD-400 / ML Kit / Online Hinglish, Audio-Only or MP4 Video)
+ * reliably for 1-3 hour inputs.
  */
 class DubbingForegroundService : Service() {
 
@@ -54,10 +58,13 @@ class DubbingForegroundService : Service() {
     private lateinit var settingsStore: SettingsStore
     private lateinit var modelManager: ModelManager
     private lateinit var optionalModelManager: OptionalEngineModelManager
+    private lateinit var mtModelManager: MtModelManager
+    private lateinit var apiKeyStore: EncryptedApiKeyStore
     private lateinit var transcriber: TinyAsrTranscriber
     private lateinit var whisperTranscriber: WhisperTranscriber
     private lateinit var translator: HindiTranslator
-    private lateinit var qwenTranslator: QwenHinglishTranslator
+    private lateinit var mtOnnxTranslator: MtOnnxTranslator
+    private lateinit var onlineHinglishTranslator: OnlineHinglishTranslator
     private lateinit var ttsModelManager: TtsModelManager
     private lateinit var ttsEngine: SherpaHindiTtsEngine
     private lateinit var transcriptCache: TranscriptCache
@@ -118,6 +125,14 @@ class DubbingForegroundService : Service() {
         override fun onActiveTranslatingSegment(segmentIndex: Int?) {
             DubbingSessionBus.setActiveTranslatingIndex(segmentIndex)
         }
+
+        override fun onDetectedLanguage(label: String?) {
+            DubbingSessionBus.setDetectedLanguage(label)
+        }
+
+        override fun onTranslationNotice(notice: String?) {
+            DubbingSessionBus.setTranslationNotice(notice)
+        }
     }
 
     override fun onCreate() {
@@ -128,10 +143,13 @@ class DubbingForegroundService : Service() {
         settingsStore = SettingsStore(applicationContext)
         modelManager = ModelManager(applicationContext)
         optionalModelManager = OptionalEngineModelManager(applicationContext)
+        mtModelManager = MtModelManager(applicationContext)
+        apiKeyStore = EncryptedApiKeyStore(applicationContext)
         transcriber = TinyAsrTranscriber(applicationContext, modelManager)
         whisperTranscriber = WhisperTranscriber(applicationContext, optionalModelManager)
         translator = HindiTranslator()
-        qwenTranslator = QwenHinglishTranslator(optionalModelManager, translator)
+        mtOnnxTranslator = MtOnnxTranslator(mtModelManager)
+        onlineHinglishTranslator = OnlineHinglishTranslator(apiKeyStore)
         ttsModelManager = TtsModelManager(applicationContext)
         ttsEngine = SherpaHindiTtsEngine(applicationContext, ttsModelManager)
         transcriptCache = TranscriptCache(applicationContext)
@@ -140,7 +158,9 @@ class DubbingForegroundService : Service() {
             transcriber = transcriber,
             whisperTranscriber = whisperTranscriber,
             translator = translator,
-            qwenTranslator = qwenTranslator,
+            mtOnnxTranslator = mtOnnxTranslator,
+            mtModelManager = mtModelManager,
+            onlineHinglishTranslator = onlineHinglishTranslator,
             optionalModelManager = optionalModelManager,
             ttsModelManager = ttsModelManager,
             ttsEngine = ttsEngine,
@@ -153,7 +173,7 @@ class DubbingForegroundService : Service() {
             ACTION_CANCEL -> {
                 Log.i(TAG, "Cancel action received")
                 whisperTranscriber.requestCancel()
-                qwenTranslator.requestCancel()
+                mtOnnxTranslator.requestCancel()
                 activeJob?.cancel()
                 DubbingSessionBus.markCancelled()
                 stopSelfCleanly()
@@ -376,7 +396,7 @@ class DubbingForegroundService : Service() {
         releaseWakeLock()
         serviceScope.cancel()
         translator.close()
-        qwenTranslator.close()
+        mtOnnxTranslator.close()
         transcriber.close()
         whisperTranscriber.close()
         DubbingPipeline.cleanupStaleTempDirs(applicationContext)

@@ -236,9 +236,11 @@ Java_com_hindidub_app_asr_WhisperNative_nativeTranscribeChunkUtf8(
         return to_utf8_bytes(env, err.str());
     }
 
+    const int detected_lang_id = whisper_full_lang_id(holder->ctx);
+    const char * detected_lang_str = (detected_lang_id >= 0) ? whisper_lang_str(detected_lang_id) : "";
     int n_seg = whisper_full_n_segments(holder->ctx);
     std::ostringstream os;
-    os << "{\"segments\":[";
+    os << "{\"detectedLang\":\"" << escape_json(detected_lang_str ? detected_lang_str : "") << "\",\"segments\":[";
     bool first_seg = true;
 
     for (int i = 0; i < n_seg; ++i) {

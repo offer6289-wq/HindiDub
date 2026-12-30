@@ -55,9 +55,20 @@ LLAMA_BUILD="$ROOT_DIR/third_party/.build_llama_arm64"
 "$CMAKE_BIN" --build "$LLAMA_BUILD" --target llama_jni -j "$NPROC"
 cp "$LLAMA_BUILD/libllama_jni.so" "$OUT_DIR/libllama_jni.so"
 
+echo "=== Building libmt_onnx_jni.so (arm64-v8a, android-26) ==="
+MT_BUILD="$ROOT_DIR/third_party/.build_mt_arm64"
+"$CMAKE_BIN" -S "$ROOT_DIR/app/src/main/cpp/mt" -B "$MT_BUILD" \
+  -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a \
+  -DANDROID_PLATFORM=android-26 \
+  -DANDROID_STL=c++_shared \
+  -DCMAKE_BUILD_TYPE=Release
+"$CMAKE_BIN" --build "$MT_BUILD" --target mt_onnx_jni -j "$NPROC"
+cp "$MT_BUILD/libmt_onnx_jni.so" "$OUT_DIR/libmt_onnx_jni.so"
+
 STRIP_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 if [ -x "$STRIP_BIN" ]; then
-  "$STRIP_BIN" --strip-unneeded "$OUT_DIR/libwhisper_jni.so" "$OUT_DIR/libllama_jni.so"
+  "$STRIP_BIN" --strip-unneeded "$OUT_DIR/libwhisper_jni.so" "$OUT_DIR/libllama_jni.so" "$OUT_DIR/libmt_onnx_jni.so"
 fi
 
-ls -lh "$OUT_DIR/libwhisper_jni.so" "$OUT_DIR/libllama_jni.so"
+ls -lh "$OUT_DIR/libwhisper_jni.so" "$OUT_DIR/libllama_jni.so" "$OUT_DIR/libmt_onnx_jni.so"

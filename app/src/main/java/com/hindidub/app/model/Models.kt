@@ -1,18 +1,59 @@
 package com.hindidub.app.model
 
+/**
+ * Source language options including Auto detection (default) and manual selection.
+ * Maps cleanly to Whisper ISO codes, TinyASR packs (when supported), NLLB Flores-200
+ * codes, and IndicTrans2 / MADLAD tags.
+ */
 enum class SourceLanguage(
     val code: String,
     val displayName: String,
+    val nllbCode: String,
     val modelFileName: String,
-    val approxSizeMiB: Double
+    val approxSizeMiB: Double,
+    val supportedByTinyAsr: Boolean = false,
+    val supportedByMlKit: Boolean = false,
+    val supportedByIndicTransEnIndic: Boolean = false,
+    val isIndianLanguage: Boolean = false
 ) {
-    ENGLISH("en", "English", "en-es-it-pt.tzf", 30.7),
-    HINDI("hi", "Hindi", "hi-mr-ur.tzf", 30.4),
-    SPANISH("es", "Spanish", "en-es-it-pt.tzf", 30.7),
-    PORTUGUESE("pt", "Portuguese", "en-es-it-pt.tzf", 30.7),
-    ITALIAN("it", "Italian", "en-es-it-pt.tzf", 30.7),
-    FRENCH("fr", "French", "fr-de.tzf", 30.8),
-    GERMAN("de", "German", "fr-de.tzf", 30.8)
+    AUTO("auto", "Auto (Detect)", "auto", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = true, supportedByMlKit = true),
+    ENGLISH("en", "English", "eng_Latn", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = true, supportedByMlKit = true, supportedByIndicTransEnIndic = true),
+    CHINESE("zh", "Chinese", "zho_Hans", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = false, supportedByMlKit = true),
+    JAPANESE("ja", "Japanese", "jpn_Jpan", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = false, supportedByMlKit = true),
+    KOREAN("ko", "Korean", "kor_Hang", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = false, supportedByMlKit = true),
+    SPANISH("es", "Spanish", "spa_Latn", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = true, supportedByMlKit = true),
+    RUSSIAN("ru", "Russian", "rus_Cyrl", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = false, supportedByMlKit = true),
+    ARABIC("ar", "Arabic", "arb_Arab", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = false, supportedByMlKit = true),
+    HINDI("hi", "Hindi", "hin_Deva", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = true, supportedByMlKit = true, isIndianLanguage = true),
+    PORTUGUESE("pt", "Portuguese", "por_Latn", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = true, supportedByMlKit = true),
+    ITALIAN("it", "Italian", "ita_Latn", "en-es-it-pt.tzf", 30.7, supportedByTinyAsr = true, supportedByMlKit = true),
+    FRENCH("fr", "French", "fra_Latn", "fr-de.tzf", 30.8, supportedByTinyAsr = true, supportedByMlKit = true),
+    GERMAN("de", "German", "deu_Latn", "fr-de.tzf", 30.8, supportedByTinyAsr = true, supportedByMlKit = true),
+    TAMIL("ta", "Tamil", "tam_Taml", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = false, supportedByMlKit = true, isIndianLanguage = true),
+    BENGALI("bn", "Bengali", "ben_Beng", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = false, supportedByMlKit = true, isIndianLanguage = true),
+    MARATHI("mr", "Marathi", "mar_Deva", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = true, supportedByMlKit = true, isIndianLanguage = true),
+    TELUGU("te", "Telugu", "tel_Telu", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = false, supportedByMlKit = true, isIndianLanguage = true),
+    GUJARATI("gu", "Gujarati", "guj_Gujr", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = false, supportedByMlKit = true, isIndianLanguage = true),
+    KANNADA("kn", "Kannada", "kan_Knda", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = false, supportedByMlKit = true, isIndianLanguage = true),
+    MALAYALAM("ml", "Malayalam", "mal_Mlym", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = false, supportedByMlKit = false, isIndianLanguage = true),
+    PUNJABI("pa", "Punjabi", "pan_Guru", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = false, supportedByMlKit = false, isIndianLanguage = true),
+    URDU("ur", "Urdu", "urd_Arab", "hi-mr-ur.tzf", 30.4, supportedByTinyAsr = true, supportedByMlKit = true, isIndianLanguage = true);
+
+    companion object {
+        fun fromCodeOrNull(code: String?): SourceLanguage? {
+            if (code.isNullOrBlank()) return null
+            val norm = code.trim().lowercase()
+            return entries.firstOrNull { it.code == norm } ?: when (norm) {
+                "cmn", "yue", "zh-cn", "zh-tw" -> CHINESE
+                "jp" -> JAPANESE
+                "kr" -> KOREAN
+                "iw" -> null
+                else -> null
+            }
+        }
+
+        fun fromCode(code: String?): SourceLanguage = fromCodeOrNull(code) ?: AUTO
+    }
 }
 
 data class ModelDownloadItem(

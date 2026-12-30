@@ -12,6 +12,7 @@
 /app/src/main/jniLibs/arm64-v8a/libtinyasr.a
 /app/src/main/jniLibs/arm64-v8a/libwhisper_jni.so
 /app/src/main/jniLibs/arm64-v8a/libllama_jni.so
+/app/src/main/jniLibs/arm64-v8a/libmt_onnx_jni.so
 *.apk
 *.aab
 *.keystore

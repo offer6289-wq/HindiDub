@@ -63,6 +63,16 @@ object WhisperSegmentStitcher {
         RegexOption.IGNORE_CASE
     )
 
+    fun parseDetectedLang(json: String): String? {
+        val marker = "\"detectedLang\":\""
+        val start = json.indexOf(marker)
+        if (start < 0) return null
+        val vStart = start + marker.length
+        val end = json.indexOf('"', vStart)
+        if (end <= vStart) return null
+        return json.substring(vStart, end).trim().ifEmpty { null }
+    }
+
     fun parseChunkJson(json: String, chunkOffsetMs: Long): List<WhisperRawSegment> {
         val out = ArrayList<WhisperRawSegment>()
         val segsStart = json.indexOf("\"segments\":[")
@@ -367,14 +377,15 @@ class WhisperTranscriber(
         sourceLanguage: SourceLanguage,
         durationMs: Long,
         onStage: (stage: PipelineStage, progress: Float, detail: String) -> Unit,
-        onSegment: (TranscriptSegment) -> Unit
+        onSegment: (TranscriptSegment) -> Unit,
+        onDetectedLanguage: ((String) -> Unit)? = null
     ): List<TranscriptSegment> = withContext(worker) {
         val modelId = asrEngine.optionalModelId
             ?: throw IOException("${asrEngine.displayName} is not a Whisper model.")
 
-        if (asrEngine.englishOnly && sourceLanguage != SourceLanguage.ENGLISH) {
+        if (asrEngine.englishOnly && sourceLanguage != SourceLanguage.ENGLISH && sourceLanguage != SourceLanguage.AUTO) {
             throw IOException(
-                "${asrEngine.displayName} is English-only. Switch source language to English or choose a multilingual model (Whisper small / large-v3-turbo / TinyASR)."
+                "${asrEngine.displayName} is English-only. Switch source language to English/Auto or choose a multilingual model (Whisper small / large-v3-turbo / TinyASR)."
             )
         }
         val modelFile = optionalModelManager.modelFile(modelId)
@@ -383,7 +394,11 @@ class WhisperTranscriber(
         }
 
         val handle = ensureLoaded(modelId, modelFile.absolutePath)
-        val whisperLang = if (asrEngine.englishOnly) "en" else sourceLanguage.code
+        val whisperLang = when {
+            asrEngine.englishOnly -> "en"
+            sourceLanguage == SourceLanguage.AUTO -> "auto"
+            else -> sourceLanguage.code
+        }
         val windowSamples = CHUNK_SECONDS * AudioExtractor.TARGET_SAMPLE_RATE
         val overlapSamples = OVERLAP_SECONDS * AudioExtractor.TARGET_SAMPLE_RATE
         val stepSamples = windowSamples - overlapSamples
@@ -393,6 +408,7 @@ class WhisperTranscriber(
         var skippedSilentChunks = 0
         val allSegments = ArrayList<TranscriptSegment>()
         val rawForLanguageCheck = ArrayList<WhisperRawSegment>()
+        var reportedDetectedLang: String? = null
         val totalDurMs = durationMs.coerceAtLeast(1L)
         val totalLabel = TimecodeFormatter.formatMs(totalDurMs, includeCentiseconds = false)
 
@@ -449,6 +465,14 @@ class WhisperTranscriber(
             }
             if (json.contains("\"error\":")) {
                 throw IOException("${asrEngine.shortName} failed decoding audio chunk. Try a lighter Whisper model or TinyASR.")
+            }
+
+            if (reportedDetectedLang == null) {
+                val det = WhisperSegmentStitcher.parseDetectedLang(json)
+                if (!det.isNullOrBlank()) {
+                    reportedDetectedLang = det
+                    onDetectedLanguage?.invoke(det)
+                }
             }
 
             val parsed = WhisperSegmentStitcher.parseChunkJson(json, offsetMs)
