@@ -298,6 +298,7 @@ fun MainScreen(
                 items(items = state.segments, key = { it.index }) { segment ->
                     SegmentCard(
                         segment = segment,
+                        isTranslatingNow = segment.index == state.activeTranslatingIndex,
                         expanded = segment.index in state.expandedSegmentIds,
                         onToggle = { onToggleSegment(segment.index) }
                     )
@@ -351,7 +352,7 @@ private fun AppHeader(
                     Spacer(Modifier.width(8.dp))
                     Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
                         Text(
-                            text = "v1.4.1",
+                            text = "v1.4.2",
                             color = AccentTeal,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -1326,12 +1327,13 @@ private fun StatChip(label: String, value: String) {
 @Composable
 private fun SegmentCard(
     segment: TranscriptSegment,
+    isTranslatingNow: Boolean = false,
     expanded: Boolean,
     onToggle: () -> Unit
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = BorderStroke(1.dp, BorderSubtle),
+        colors = CardDefaults.cardColors(containerColor = if (isTranslatingNow) AccentSaffron.copy(alpha = 0.09f) else SurfaceDark),
+        border = BorderStroke(if (isTranslatingNow) 1.5.dp else 1.dp, if (isTranslatingNow) AccentSaffron else BorderSubtle),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle)
     ) {
@@ -1359,7 +1361,15 @@ private fun SegmentCard(
             }
             Spacer(Modifier.height(8.dp))
             Text(segment.text, color = TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
-            if (!segment.translatedText.isNullOrBlank()) {
+            if (isTranslatingNow) {
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = "translate ho raha hai...",
+                    color = AccentSaffron,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            } else if (!segment.translatedText.isNullOrBlank()) {
                 Spacer(Modifier.height(5.dp))
                 Text(segment.translatedText, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp)
             }
@@ -1401,7 +1411,7 @@ private fun HonestLimitsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        title = { Text("About HindiDub v1.4.1", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("About HindiDub v1.4.2", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("• ASR Catalog (heavy → light): Whisper large-v3-turbo (547 MB), small.en (181 MB), small multilingual (181 MB), base.en (57 MB, Recommended), tiny.en (31 MB), and TinyASR (default). whisper.cpp/Whisper: MIT, TinyASR: Apache-2.0.", color = TextSecondary, fontSize = 12.sp)

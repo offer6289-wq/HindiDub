@@ -27,12 +27,14 @@ data class CachedTranscriptEntry(
  * Pure Kotlin cache key builder so mode isolation is unit-testable on the JVM.
  */
 object TranscriptCacheKeys {
+    const val CACHE_VERSION = "v2_roman_noex"
+
     fun forYouTube(
         normalizedWatchUrl: String,
         sourceLanguage: SourceLanguage,
         asrEngine: AsrEngineId = AsrEngineId.TINYASR,
         translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
-    ): String = sha256("yt|$normalizedWatchUrl|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}")
+    ): String = sha256("yt|$CACHE_VERSION|$normalizedWatchUrl|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}")
 
     fun forLocalFile(
         displayName: String,
@@ -41,7 +43,7 @@ object TranscriptCacheKeys {
         sourceLanguage: SourceLanguage,
         asrEngine: AsrEngineId = AsrEngineId.TINYASR,
         translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
-    ): String = sha256("file|$displayName|${sizeBytes ?: -1L}|$durationMs|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}")
+    ): String = sha256("file|$CACHE_VERSION|$displayName|${sizeBytes ?: -1L}|$durationMs|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}")
 
     fun asrOnlyForYouTube(
         normalizedWatchUrl: String,
@@ -310,6 +312,26 @@ class TranscriptCache(private val context: Context) {
 
     private val cacheDir: File
         get() = File(context.applicationContext.filesDir, "transcript_cache").apply { mkdirs() }
+
+    init {
+        migrateAndClearOldCacheIfNeeded()
+    }
+
+    private fun migrateAndClearOldCacheIfNeeded() {
+        try {
+            val marker = File(cacheDir, ".cache_version")
+            val stored = if (marker.isFile) marker.readText(Charsets.UTF_8).trim() else ""
+            if (stored != TranscriptCacheKeys.CACHE_VERSION) {
+                val removed = cacheDir.listFiles()?.count {
+                    it.isFile && it.name != ".cache_version" && it.delete()
+                } ?: 0
+                marker.writeText(TranscriptCacheKeys.CACHE_VERSION, Charsets.UTF_8)
+                Log.i(TAG, "Cleared $removed old cache file(s) during migration to ${TranscriptCacheKeys.CACHE_VERSION}")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed cache version check: ${e.message}")
+        }
+    }
 
     fun keyForYouTube(
         normalizedWatchUrl: String,

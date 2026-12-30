@@ -28,6 +28,7 @@ import com.hindidub.app.settings.TranslationModeId
 import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.translate.HindiTranslator
 import com.hindidub.app.translate.QwenHinglishTranslator
+import com.hindidub.app.translate.RomanToDevanagari
 import com.hindidub.app.tts.SherpaHindiTtsEngine
 import com.hindidub.app.tts.TtsModelManager
 import com.hindidub.app.youtube.YouTubeExtractor
@@ -47,6 +48,7 @@ interface PipelineCallbacks {
     fun onSegment(segment: TranscriptSegment)
     fun onSegmentsUpdated(segments: List<TranscriptSegment>)
     fun onLiveLines(original: String? = null, hindi: String? = null)
+    fun onActiveTranslatingSegment(segmentIndex: Int?) {}
 }
 
 /**
@@ -416,20 +418,35 @@ class DubbingPipeline(
                 val translated: List<TranscriptSegment>
                 val doneDetail: String
                 if (settings.translationMode.isQwen) {
+                    val liveSegments = mergedSegments.toMutableList()
                     val stats = try {
                         qwenTranslator.translateSegments(
                             segments = mergedSegments,
                             translationMode = settings.translationMode,
                             source = sourceLanguage,
-                            onProgress = { done, total, latestHinglish ->
-                                val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
-                                val detail = "${settings.translationMode.shortName}: $done / $total"
+                            onSegmentStart = { idx1, total, seg ->
+                                val frac = (idx1 - 1).toFloat() / total.coerceAtLeast(1).toFloat()
+                                val detail = "Translate ho raha hai: $idx1 / $total"
+                                callbacks.onActiveTranslatingSegment(seg.index)
                                 callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
                                 callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
-                                if (latestHinglish.isNotBlank()) callbacks.onLiveLines(hindi = latestHinglish)
+                                callbacks.onLiveLines(original = seg.text, hindi = "translate ho raha hai...")
+                            },
+                            onSegmentDone = { idx1, total, updatedSeg ->
+                                liveSegments[idx1 - 1] = updatedSeg
+                                val frac = idx1.toFloat() / total.coerceAtLeast(1).toFloat()
+                                val detail = "${settings.translationMode.shortName}: $idx1 / $total"
+                                callbacks.onSegmentsUpdated(liveSegments.toList())
+                                callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
+                                callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
+                                callbacks.onLiveLines(
+                                    original = updatedSeg.text,
+                                    hindi = updatedSeg.translatedText.orEmpty()
+                                )
                             }
                         )
                     } finally {
+                        callbacks.onActiveTranslatingSegment(null)
                         // Unload Qwen LLM RAM before TTS model loads
                         qwenTranslator.releaseModel()
                     }
@@ -454,6 +471,7 @@ class DubbingPipeline(
                     doneDetail = "${translated.size} lines (ML Kit)"
                 }
 
+                callbacks.onActiveTranslatingSegment(null)
                 callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.DONE, doneDetail, 1f)
                 callbacks.onSegmentsUpdated(translated)
 
@@ -490,8 +508,18 @@ class DubbingPipeline(
 
             for ((i, seg) in translatedSegments.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                val hindiText = (seg.translatedText ?: seg.text).trim()
-                if (hindiText.isEmpty()) continue
+                val displayText = (seg.translatedText ?: seg.text).trim()
+                if (displayText.isEmpty()) continue
+
+                // Transliterate Roman Hinglish -> Devanagari ONLY for TTS pronunciation;
+                // user still sees & caches the original Roman Hinglish text.
+                val ttsInputText = RomanToDevanagari.transliterate(displayText)
+
+                val startFrac = i.toFloat() / totalSegs.toFloat()
+                val startDetail = "Awaaz ban rahi hai: ${i + 1} / $totalSegs"
+                callbacks.onStepUpdate(PipelinePlan.STEP_SYNTHESIZE, StepState.ACTIVE, startDetail, startFrac)
+                callbacks.onStage(PipelineStage.SYNTHESIZING, startFrac, startDetail)
+                callbacks.onLiveLines(original = seg.text, hindi = displayText)
 
                 val nextStartMs = translatedSegments.getOrNull(i + 1)?.startMs
                 val availableWindowMs = TimelineMath.computeAvailableWindowMs(
@@ -505,7 +533,7 @@ class DubbingPipeline(
                 val synthesizedOk = synthesizeFittedClip(
                     modelId = modelId,
                     speakerId = speakerId,
-                    hindiText = hindiText,
+                    hindiText = ttsInputText,
                     targetWindowMs = seg.durationMs,
                     availableWindowMs = availableWindowMs,
                     outFile = outFile
@@ -529,7 +557,7 @@ class DubbingPipeline(
                 val detail = "Awaaz ban rahi hai: ${i + 1} / $totalSegs"
                 callbacks.onStepUpdate(PipelinePlan.STEP_SYNTHESIZE, StepState.ACTIVE, detail, frac)
                 callbacks.onStage(PipelineStage.SYNTHESIZING, frac, detail)
-                callbacks.onLiveLines(original = seg.text, hindi = hindiText)
+                callbacks.onLiveLines(original = seg.text, hindi = displayText)
             }
 
             if (clips.isEmpty()) {

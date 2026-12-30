@@ -5,6 +5,7 @@ import com.hindidub.app.model.OptionalEngineModelId
 import com.hindidub.app.model.OptionalEngineModelManager
 import com.hindidub.app.model.SourceLanguage
 import com.hindidub.app.model.TranscriptSegment
+import com.hindidub.app.settings.TranslationModeId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.ensureActive
@@ -37,112 +38,48 @@ object LlamaNative {
 data class HinglishTranslationStats(
     val segments: List<TranscriptSegment>,
     val mlKitFallbackCount: Int,
-    val singleRetryCount: Int
+    val retryCount: Int
 )
 
 /**
- * Pure Kotlin prompt builder, line-count validator, and Devanagari Hinglish sanitizer
- * (fully unit-testable on the JVM).
+ * Zero-example Roman Hinglish prompt builder and single-segment validator.
+ * NO few-shot examples anywhere so style examples can never leak into real output.
  */
-object HinglishBatchProtocol {
-    const val DEFAULT_BATCH_SIZE = 5
+object HinglishSingleLineProtocol {
 
-    private val THINK_BLOCK_REGEX = Regex("""<think>.*?</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    // EXACT verbatim system instruction (zero examples!)
+    const val SYSTEM_PROMPT: String =
+        "You are a translator for Hindi dubbing. Translate the user's English line into everyday spoken Hinglish, the way normal people talk in India, written in Roman letters. Keep common English words people naturally say. Not shuddh/formal Hindi. Translate ONLY the line given, exactly its meaning — do not add anything, do not remove anything, do not invent content. Keep names and numbers correct. Keep the line about the same spoken length as the original. Output ONLY the translated line in Roman Hinglish. No explanation, no quotes, no numbering, nothing extra."
 
-    val SYSTEM_PROMPT: String = """
-        You are a Hindi video dubbing translator.
-        Translate each English line into natural, everyday spoken Hinglish the way people in India actually talk — NOT formal/shuddh Hindi.
-        Strict rules:
-        1. Write EVERYTHING in Devanagari script ONLY (zero English/Roman letters A-Z).
-        2. Keep common English words that Indians say daily, transliterated into Devanagari (for example: लेवल, गेम, बॉस, डिफिकल्ट, वीडियो, चैनल, डाउनलोड, कंप्यूटर, मोबाइल, बटन, सेटिंग, अपडेट, सिस्टम, फाइल).
-        3. Keep names, numbers, and technical terms accurate.
-        4. Keep each line roughly similar in spoken length to the English original so it fits its video timing.
-        5. Return ONLY the translated lines with the exact same numbering (1., 2., ...). No notes, no explanations, no quotes.
+    private val THINK_BLOCK_REGEX =
+        Regex("""<think>.*?</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
-        Examples:
-        1. This level is very difficult, we have to defeat the boss first.
-        →
-        1. ये लेवल बहुत डिफिकल्ट है, हमें पहले बॉस को डिफीट करना होगा।
-
-        1. First download the app and open the settings menu on your phone.
-        →
-        1. पहले ऐप को डाउनलोड करो और अपने फोन में सेटिंग्स मेनू खोलो।
-
-        1. Don't forget to subscribe to this channel for more awesome videos.
-        →
-        1. ऐसे और शानदार वीडियो के लिए इस चैनल को सब्सक्राइब करना मत भूलना।
-    """.trimIndent()
+    private val LEAKED_META_MARKERS = listOf(
+        "you are a translator",
+        "system prompt",
+        "as an ai",
+        "here is the translation",
+        "here's the translation",
+        "ye level bahut difficult",
+        "is level mein boss",
+        "pehle app ko download karo"
+    )
 
     fun stripThinkingBlocks(raw: String): String =
-        raw.replace(THINK_BLOCK_REGEX, "").replace("<think>", "").replace("</think>", "").trim()
+        raw.replace(THINK_BLOCK_REGEX, "")
+            .replace("<think>", "", ignoreCase = true)
+            .replace("</think>", "", ignoreCase = true)
+            .trim()
 
-    fun buildBatchPrompt(lines: List<String>): String = buildString {
-        append("Translate these ").append(lines.size)
-            .append(" lines into everyday spoken Hinglish in Devanagari script ONLY. Output EXACTLY ")
-            .append(lines.size).append(" numbered lines:\n")
-        lines.forEachIndexed { idx, line ->
-            append(idx + 1).append(". ").append(line.trim()).append('\n')
-        }
-    }
-
-    fun buildSinglePrompt(line: String): String =
-        "Translate this single line into everyday spoken Hinglish in Devanagari script ONLY (no Roman letters, no notes, no quotes):\n${line.trim()}"
-
-    /**
-     * Parses a numbered multi-line LLM response and verifies exact segment count & order.
-     * Returns null if count doesn't match or any line is empty / contains excessive Roman text.
-     */
-    fun parseAndValidateBatch(rawOutput: String, expectedCount: Int): List<String>? {
-        val cleaned = stripThinkingBlocks(rawOutput)
-        if (expectedCount <= 0 || cleaned.isBlank()) return null
-
-        val nonEmptyLines = cleaned.lineSequence()
+    fun sanitizeSingleLine(raw: String): String {
+        var s = stripThinkingBlocks(raw)
+        // Take the first non-empty line only
+        s = s.lineSequence()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("```") && it != "→" && it != "->" }
-            .toList()
-
-        // Strictly reject extra or duplicate numbered lines so segments are never dropped or merged
-        val numbered = HashMap<Int, String>()
-        val numRegex = Regex("""^(\d{1,3})\s*[.):\-]\s*(.+)$""")
-        for (line in nonEmptyLines) {
-            val m = numRegex.matchEntire(line)
-            if (m != null) {
-                val n = m.groupValues[1].toIntOrNull() ?: return null
-                if (n !in 1..expectedCount || numbered.containsKey(n)) {
-                    return null
-                }
-                numbered[n] = sanitizeSpokenLine(m.groupValues[2])
-            }
-        }
-
-        val candidates: List<String> = when {
-            numbered.size == expectedCount && nonEmptyLines.size == expectedCount ->
-                (1..expectedCount).map { numbered[it] ?: return null }
-            numbered.isEmpty() && nonEmptyLines.size == expectedCount ->
-                nonEmptyLines.map { sanitizeSpokenLine(it) }
-            else -> return null
-        }
-
-        if (candidates.any { it.isBlank() || containsTooManyRomanLetters(it) || !containsDevanagari(it) }) {
-            return null
-        }
-        return candidates
-    }
-
-    fun parseSingleLine(rawOutput: String): String? {
-        val candidate = stripThinkingBlocks(rawOutput).lineSequence()
-            .map { it.trim() }
-            .firstOrNull { it.isNotEmpty() && !it.startsWith("```") && it != "→" }
-            ?.let(::sanitizeSpokenLine)
-            ?: return null
-        if (candidate.isBlank() || containsTooManyRomanLetters(candidate) || !containsDevanagari(candidate)) {
-            return null
-        }
-        return candidate
-    }
-
-    fun sanitizeSpokenLine(raw: String): String {
-        var s = raw.trim()
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("```") && it != "→" && it != "->" }
+            .orEmpty()
+        s = s.trim('"', '\'', '“', '”', '‘', '’', '`')
+        s = s.replace(Regex("""^(?:translation|hinglish|output|hindi)\s*:\s*""", RegexOption.IGNORE_CASE), "")
         s = s.replace(Regex("""^\d{1,3}\s*[.):\-]\s*"""), "")
         s = s.replace(Regex("""^[→\->•*\s]+"""), "")
         s = s.trim('"', '\'', '“', '”', '‘', '’', '`')
@@ -150,21 +87,67 @@ object HinglishBatchProtocol {
         return s
     }
 
-    fun containsDevanagari(s: String): Boolean = s.any { it in '\u0900'..'\u097F' }
+    /**
+     * Validates a single translated Roman Hinglish line against the original English input.
+     * Rejects empty output, Devanagari output, verbatim English echo, meta/example leakage,
+     * and runaway/truncated length.
+     */
+    fun validateRomanHinglish(originalEnglish: String, rawOutput: String): String? {
+        val cleaned = sanitizeSingleLine(rawOutput)
+        if (cleaned.isBlank()) return null
 
-    fun containsTooManyRomanLetters(s: String): Boolean {
-        val roman = s.count { it in 'a'..'z' || it in 'A'..'Z' }
-        return roman > 0 // Strict rule: Devanagari script only so Hindi TTS pronounces cleanly
+        // Roman Hinglish is required for display/storage (transliteration to Devanagari happens before TTS only)
+        if (cleaned.any { it in '\u0900'..'\u097F' }) return null
+
+        val lowerOut = cleaned.lowercase()
+        if (LEAKED_META_MARKERS.any { lowerOut.contains(it) }) return null
+
+        val normIn = normalizeWords(originalEnglish)
+        val normOut = normalizeWords(cleaned)
+        if (normOut.isEmpty()) return null
+
+        // Must not echo the English original verbatim
+        if (normIn == normOut) return null
+
+        // Reject near-identical English echo (for sentences with >= 4 words)
+        val inWords = normIn.split(' ').filter { it.isNotBlank() }
+        val outWords = normOut.split(' ').filter { it.isNotBlank() }
+        if (inWords.size >= 4) {
+            val overlap = inWords.toSet().intersect(outWords.toSet()).size.toFloat() / inWords.toSet().size.toFloat()
+            if (overlap >= 0.85f) return null
+        }
+
+        // Guard against runaway invention or severely cut output
+        val maxChars = maxOf(140, originalEnglish.length * 4)
+        val maxWords = maxOf(16, inWords.size * 3)
+        if (cleaned.length > maxChars || outWords.size > maxWords) return null
+        if (inWords.size >= 4 && outWords.size < 2) return null
+
+        return cleaned
     }
+
+    /**
+     * Computes a generous token cap (at least 3x estimated input tokens) so no line is cut mid-sentence.
+     */
+    fun computeMaxOutputTokens(inputLine: String): Int {
+        val estInputTokens = maxOf(12, (inputLine.length / 3) + 6)
+        return (estInputTokens * 4).coerceIn(96, 384)
+    }
+
+    private fun normalizeWords(s: String): String =
+        s.lowercase()
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
 }
 
 /**
- * Offline Qwen2.5 / Qwen3 Hinglish translator backed by llama.cpp (v1.2.0).
- * - Reuses the system-prompt KV cache across batches (see llama_jni.cpp).
- * - Enforces non-thinking mode for Qwen3 models (`<think>\n\n</think>\n\n` prefill + regex strip).
- * - Applies repetition penalty (1.12) to prevent Devanagari token loops.
- * - Tuned batch sizes per model size; retry once → per-segment LLM → ML Kit fallback (logged & counted).
- * - Always unloads LLM RAM before TTS starts.
+ * Offline Qwen2.5 / Qwen3 Roman Hinglish translator backed by llama.cpp (v1.2.0).
+ * - ZERO few-shot examples in prompt (prevents example leakage).
+ * - Strictly ONE segment per call with KV cache cleared between every call.
+ * - Uses model's proper GGUF chat template (`llama_chat_apply_template`).
+ * - temp=0.2, top_p=0.9, repeat_penalty=1.1; retries once at temp=0.0 if invalid,
+ *   then falls back to ML Kit for that segment only (logged & reported).
  */
 class QwenHinglishTranslator(
     private val optionalModelManager: OptionalEngineModelManager,
@@ -192,14 +175,19 @@ class QwenHinglishTranslator(
 
     suspend fun translateSegments(
         segments: List<TranscriptSegment>,
-        translationMode: com.hindidub.app.settings.TranslationModeId,
+        translationMode: TranslationModeId,
         source: SourceLanguage,
-        onProgress: (done: Int, total: Int, latestHinglish: String) -> Unit
+        onSegmentStart: (indexOneBased: Int, total: Int, segment: TranscriptSegment) -> Unit,
+        onSegmentDone: (indexOneBased: Int, total: Int, updatedSegment: TranscriptSegment) -> Unit
     ): HinglishTranslationStats = withContext(worker) {
         if (segments.isEmpty()) return@withContext HinglishTranslationStats(emptyList(), 0, 0)
         if (source == SourceLanguage.HINDI) {
-            val passthrough = segments.map { it.copy(translatedText = it.text) }
-            onProgress(segments.size, segments.size, passthrough.last().translatedText.orEmpty())
+            val passthrough = ArrayList<TranscriptSegment>(segments.size)
+            for ((i, seg) in segments.withIndex()) {
+                val updated = seg.copy(translatedText = seg.text)
+                passthrough.add(updated)
+                onSegmentDone(i + 1, segments.size, updated)
+            }
             return@withContext HinglishTranslationStats(passthrough, 0, 0)
         }
 
@@ -213,64 +201,58 @@ class QwenHinglishTranslator(
         val handle = ensureLoaded(modelId, modelFile.absolutePath)
         val result = ArrayList<TranscriptSegment>(segments.size)
         var mlKitFallbacks = 0
-        var singleRetries = 0
-        var doneCount = 0
+        var retryCount = 0
 
         try {
-            val batches = segments.chunked(modelId.batchSize.coerceIn(3, 10))
-            for (batch in batches) {
+            for ((i, seg) in segments.withIndex()) {
                 coroutineContext.ensureActive()
-                val sourceLines = batch.map { it.text.trim() }
-                val prompt = HinglishBatchProtocol.buildBatchPrompt(sourceLines)
-                val maxToks = (sourceLines.sumOf { it.length } * 2 + 48).coerceIn(192, 640)
+                val idx1 = i + 1
+                onSegmentStart(idx1, segments.size, seg)
 
-                // Attempt 1: batch translation (KV-cached system prompt)
-                var translatedLines = runGenerate(handle, prompt, maxToks, modelId.isQwen3)
-                    ?.let { HinglishBatchProtocol.parseAndValidateBatch(it, batch.size) }
+                val inputLine = seg.text.trim()
+                val maxToks = HinglishSingleLineProtocol.computeMaxOutputTokens(inputLine)
 
-                // Attempt 2: retry batch once on validation failure
-                if (translatedLines == null) {
+                // Attempt 1: temp = 0.2, top_p = 0.9, repeat_penalty = 1.1
+                var validated = runGenerate(
+                    handle = handle,
+                    userPrompt = inputLine,
+                    maxTokens = maxToks,
+                    temperature = TEMPERATURE,
+                    isQwen3 = modelId.isQwen3
+                )?.let { HinglishSingleLineProtocol.validateRomanHinglish(inputLine, it) }
+
+                // Attempt 2: retry once at temperature = 0.0 (greedy)
+                if (validated == null) {
                     coroutineContext.ensureActive()
-                    Log.w(TAG, "${modelId.displayName} batch of ${batch.size} failed validation; retrying once...")
-                    translatedLines = runGenerate(handle, prompt, maxToks, modelId.isQwen3)
-                        ?.let { HinglishBatchProtocol.parseAndValidateBatch(it, batch.size) }
+                    retryCount++
+                    Log.w(TAG, "Segment ${seg.index} failed validation on temp=$TEMPERATURE; retrying at temp=0.0")
+                    validated = runGenerate(
+                        handle = handle,
+                        userPrompt = inputLine,
+                        maxTokens = maxToks,
+                        temperature = 0.0f,
+                        isQwen3 = modelId.isQwen3
+                    )?.let { HinglishSingleLineProtocol.validateRomanHinglish(inputLine, it) }
                 }
 
-                if (translatedLines != null) {
-                    for (i in batch.indices) {
-                        val seg = batch[i]
-                        val hi = translatedLines[i]
-                        result.add(seg.copy(translatedText = hi))
-                        doneCount++
-                        onProgress(doneCount, segments.size, hi)
-                    }
+                val finalText = if (validated != null) {
+                    validated
                 } else {
-                    Log.w(TAG, "Batch retry failed; falling back to per-segment ${modelId.displayName} translation")
-                    for (seg in batch) {
-                        coroutineContext.ensureActive()
-                        singleRetries++
-                        val singlePrompt = HinglishBatchProtocol.buildSinglePrompt(seg.text)
-                        val singleOut = runGenerate(handle, singlePrompt, 160, modelId.isQwen3)
-                            ?.let { HinglishBatchProtocol.parseSingleLine(it) }
-                        val finalLine = if (singleOut != null) {
-                            singleOut
-                        } else {
-                            mlKitFallbacks++
-                            Log.w(TAG, "Segment ${seg.index} fell back to ML Kit Hindi")
-                            fallbackTranslator.translateSingle(seg.text, source)
-                        }
-                        result.add(seg.copy(translatedText = finalLine))
-                        doneCount++
-                        onProgress(doneCount, segments.size, finalLine)
-                    }
+                    mlKitFallbacks++
+                    Log.w(TAG, "Segment ${seg.index} fell back to ML Kit after retry failed")
+                    fallbackTranslator.translateSingle(inputLine, source)
                 }
+
+                val updated = seg.copy(translatedText = finalText)
+                result.add(updated)
+                onSegmentDone(idx1, segments.size, updated)
             }
 
             Log.i(
                 TAG,
-                "${modelId.displayName} finished: ${result.size} segments (singleRetries=$singleRetries, mlKitFallbacks=$mlKitFallbacks)"
+                "${modelId.displayName} finished: ${result.size} segments (retries=$retryCount, mlKitFallbacks=$mlKitFallbacks)"
             )
-            return@withContext HinglishTranslationStats(result, mlKitFallbacks, singleRetries)
+            return@withContext HinglishTranslationStats(result, mlKitFallbacks, retryCount)
         } catch (e: CancellationException) {
             LlamaNative.nativeRequestCancel(handle, true)
             throw e
@@ -283,15 +265,16 @@ class QwenHinglishTranslator(
         handle: Long,
         userPrompt: String,
         maxTokens: Int,
+        temperature: Float,
         isQwen3: Boolean
     ): String? {
         return try {
             val bytes = LlamaNative.nativeGenerateUtf8(
                 handle = handle,
-                systemPrompt = HinglishBatchProtocol.SYSTEM_PROMPT,
+                systemPrompt = HinglishSingleLineProtocol.SYSTEM_PROMPT,
                 userPrompt = userPrompt,
                 maxTokens = maxTokens,
-                temperature = TEMPERATURE,
+                temperature = temperature,
                 topP = TOP_P,
                 topK = TOP_K,
                 repeatPenalty = REPEAT_PENALTY,
@@ -343,9 +326,9 @@ class QwenHinglishTranslator(
 
     companion object {
         private const val TAG = "QwenHinglishTranslator"
-        private const val TEMPERATURE = 0.25f
-        private const val TOP_P = 0.85f
-        private const val TOP_K = 20
-        private const val REPEAT_PENALTY = 1.12f
+        private const val TEMPERATURE = 0.2f
+        private const val TOP_P = 0.9f
+        private const val TOP_K = 40
+        private const val REPEAT_PENALTY = 1.1f
     }
 }

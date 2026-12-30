@@ -20,6 +20,7 @@ data class DubbingSessionSnapshot(
     val steps: List<PipelineStepItem> = emptyList(),
     val liveOriginalLine: String = "",
     val liveHindiLine: String = "",
+    val activeTranslatingIndex: Int? = null,
     val segments: List<TranscriptSegment> = emptyList(),
     val savedResult: SavedDubResult? = null,
     val errorMessage: String? = null,
@@ -108,6 +109,10 @@ object DubbingSessionBus {
         _state.update { it.copy(segments = segments) }
     }
 
+    fun setActiveTranslatingIndex(index: Int?) {
+        _state.update { it.copy(activeTranslatingIndex = index) }
+    }
+
     fun markSaved(result: SavedDubResult) {
         _state.update { snap ->
             val completedSteps = snap.steps.map { item ->
@@ -120,6 +125,7 @@ object DubbingSessionBus {
                 progress = 1f,
                 overallProgress = 1f,
                 steps = completedSteps,
+                activeTranslatingIndex = null,
                 savedResult = result,
                 statusDetail = "Saved to ${result.folderDisplay}/${result.fileName}",
                 errorMessage = null,
@@ -133,6 +139,7 @@ object DubbingSessionBus {
             it.copy(
                 isRunning = false,
                 stage = PipelineStage.CANCELLED,
+                activeTranslatingIndex = null,
                 statusDetail = "Dubbing cancelled. Temp files cleaned up."
             )
         }
@@ -148,6 +155,7 @@ object DubbingSessionBus {
                 isRunning = false,
                 stage = PipelineStage.ERROR,
                 steps = updatedSteps,
+                activeTranslatingIndex = null,
                 statusDetail = "",
                 errorMessage = message,
                 errorNeedsTtsSettings = needsTtsSettings

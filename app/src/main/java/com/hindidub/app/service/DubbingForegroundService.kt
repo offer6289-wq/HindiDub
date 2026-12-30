@@ -114,6 +114,10 @@ class DubbingForegroundService : Service() {
         override fun onLiveLines(original: String?, hindi: String?) {
             DubbingSessionBus.updateLiveLines(original, hindi)
         }
+
+        override fun onActiveTranslatingSegment(segmentIndex: Int?) {
+            DubbingSessionBus.setActiveTranslatingIndex(segmentIndex)
+        }
     }
 
     override fun onCreate() {
