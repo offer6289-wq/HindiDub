@@ -23,9 +23,9 @@ HindiDub uses the following open-source libraries and models (downloaded on-devi
 12. **llama.cpp v1.2.0** (`ggml-org/llama.cpp`) — MIT License
     - Built as isolated `libllama_jni.so` (static `ggml`, hidden visibility, 16 KB page aligned).
 13. **Qwen2.5 & Qwen3 GGUF models** — Apache License 2.0
-    - `Qwen/Qwen3-4B-GGUF` (`Qwen3-4B-Q4_K_M.gguf`)
-    - `unsloth/Qwen3-1.7B-GGUF` (`Qwen3-1.7B-Q4_K_M.gguf` — official Qwen repo only hosts `Q8_0`)
-    - `Qwen/Qwen2.5-1.5B-Instruct-GGUF` (`qwen2.5-1.5b-instruct-q4_k_m.gguf`)
-    - `unsloth/Qwen3-0.6B-GGUF` (`Qwen3-0.6B-Q4_K_M.gguf` — official Qwen repo only hosts `Q8_0`)
-    - `Qwen/Qwen2.5-0.5B-Instruct-GGUF` (`qwen2.5-0.5b-instruct-q4_k_m.gguf`)
+    - `Qwen/Qwen3-4B-GGUF` (`Qwen3-4B-Q4_K_M.gguf`, `2,497,280,256` bytes)
+    - `ggml-org/Qwen3-1.7B-GGUF` (`Qwen3-1.7B-Q4_K_M.gguf`, `1,282,439,264` bytes)
+    - `Qwen/Qwen2.5-1.5B-Instruct-GGUF` (`qwen2.5-1.5b-instruct-q4_k_m.gguf`, `1,117,320,736` bytes)
+    - `Qwen/Qwen3-0.6B-GGUF` (`Qwen3-0.6B-Q8_0.gguf`, `639,446,688` bytes)
+    - `Qwen/Qwen2.5-0.5B-Instruct-GGUF` (`qwen2.5-0.5b-instruct-q4_k_m.gguf`, `491,400,032` bytes)
     - Qwen2.5-3B is intentionally excluded due to its non-commercial license.

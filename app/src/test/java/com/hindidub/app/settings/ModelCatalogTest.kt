@@ -87,4 +87,31 @@ class ModelCatalogTest {
         assertTrue(AsrEngineId.WHISPER_LARGE_V3_TURBO.estimateRealTimeFactor > AsrEngineId.WHISPER_BASE_EN.estimateRealTimeFactor)
         assertTrue(TranslationModeId.QWEN3_4B.estimateRealTimeFactor > TranslationModeId.QWEN25_05B.estimateRealTimeFactor)
     }
+
+    @Test
+    fun verifiedQwen3CatalogEntries_matchOfficialRepos() {
+        assertEquals(
+            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+            OptionalEngineModelId.QWEN3_4B.downloadUrl
+        )
+        assertEquals(2_497_280_256L, OptionalEngineModelId.QWEN3_4B.expectedBytes)
+
+        assertEquals(
+            "https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+            OptionalEngineModelId.QWEN3_17B.downloadUrl
+        )
+        assertEquals("Qwen3-1.7B-Q4_K_M.gguf", OptionalEngineModelId.QWEN3_17B.fileName)
+        assertEquals(1_282_439_264L, OptionalEngineModelId.QWEN3_17B.expectedBytes)
+        assertEquals("1.19 GB", OptionalEngineModelId.QWEN3_17B.sizeLabel)
+
+        assertEquals(
+            "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf",
+            OptionalEngineModelId.QWEN3_06B.downloadUrl
+        )
+        assertEquals("Qwen3-0.6B-Q8_0.gguf", OptionalEngineModelId.QWEN3_06B.fileName)
+        assertEquals("Qwen3-0.6B (Q8_0)", OptionalEngineModelId.QWEN3_06B.displayName)
+        assertEquals(639_446_688L, OptionalEngineModelId.QWEN3_06B.expectedBytes)
+        assertEquals("610 MB", OptionalEngineModelId.QWEN3_06B.sizeLabel)
+        assertTrue(TranslationModeId.QWEN3_06B.isRecommended)
+    }
 }

@@ -351,7 +351,7 @@ private fun AppHeader(
                     Spacer(Modifier.width(8.dp))
                     Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
                         Text(
-                            text = "v1.4.0",
+                            text = "v1.4.1",
                             color = AccentTeal,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -1401,11 +1401,11 @@ private fun HonestLimitsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        title = { Text("About HindiDub v1.4.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("About HindiDub v1.4.1", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("• ASR Catalog (heavy → light): Whisper large-v3-turbo (547 MB), small.en (181 MB), small multilingual (181 MB), base.en (57 MB, Recommended), tiny.en (31 MB), and TinyASR (default). whisper.cpp/Whisper: MIT, TinyASR: Apache-2.0.", color = TextSecondary, fontSize = 12.sp)
-                Text("• Translation Catalog (heavy → light): Qwen3-4B (2.33 GB), Qwen3-1.7B (1.03 GB), Qwen2.5-1.5B (1.04 GB), Qwen3-0.6B (378 MB, Recommended), Qwen2.5-0.5B (469 MB, Fastest Hinglish), and ML Kit (default). llama.cpp: MIT, Qwen2.5/3: Apache-2.0.", color = TextSecondary, fontSize = 12.sp)
+                Text("• Translation Catalog (heavy → light): Qwen3-4B (2.50 GB), Qwen3-1.7B (1.19 GB), Qwen2.5-1.5B (1.04 GB), Qwen3-0.6B Q8_0 (610 MB, Recommended), Qwen2.5-0.5B (469 MB, Fastest Hinglish), and ML Kit (default). llama.cpp: MIT, Qwen2.5/3: Apache-2.0.", color = TextSecondary, fontSize = 12.sp)
                 Text("• Neural Hindi voices run offline via sherpa-onnx v2.0.4: Piper Rohan (64 MB), Kokoro-82M (334 MB), Supertonic 3 int8 (123 MB).", color = TextSecondary, fontSize = 12.sp)
                 Text("• Generated Hindi audio is machine-generated synthetic speech.", color = AccentSaffron, fontSize = 12.sp)
                 Text("• YouTube extraction can break when YouTube changes things; local gallery video dubbing always works.", color = TextSecondary, fontSize = 12.sp)

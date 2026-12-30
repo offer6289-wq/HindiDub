@@ -153,7 +153,7 @@ enum class TranslationModeId(
         speedLabel = "Bahut slow",
         languageLabel = "Hinglish (Devanagari)",
         description = "Sabse best quality, bahut slow, zyada RAM chahiye (6+ GB free ideal).",
-        approxSizeLabel = "2.33 GB",
+        approxSizeLabel = "2.50 GB",
         requiresDownload = true,
         optionalModelId = OptionalEngineModelId.QWEN3_4B,
         estimateRealTimeFactor = 2.8f
@@ -167,7 +167,7 @@ enum class TranslationModeId(
         speedLabel = "Slow",
         languageLabel = "Hinglish (Devanagari)",
         description = "Newer Qwen3 family (thinking off) with stronger Hinglish than Qwen2.5-1.5B.",
-        approxSizeLabel = "1.03 GB",
+        approxSizeLabel = "1.19 GB",
         requiresDownload = true,
         optionalModelId = OptionalEngineModelId.QWEN3_17B,
         estimateRealTimeFactor = 1.25f
@@ -189,18 +189,18 @@ enum class TranslationModeId(
     QWEN3_06B(
         rank = 4,
         id = "qwen3_06b",
-        displayName = "Qwen3-0.6B (Q4_K_M)",
+        displayName = "Qwen3-0.6B (Q8_0)",
         shortName = "Qwen3 0.6B Hinglish",
         qualityLabel = "Achhi",
         speedLabel = "Medium-Fast",
         languageLabel = "Hinglish (Devanagari)",
-        description = "Small Qwen3 model (thinking off) — great balance for everyday phones.",
-        approxSizeLabel = "378 MB",
+        description = "Official Qwen3 0.6B Q8_0 (thinking off) — great balance for everyday phones.",
+        approxSizeLabel = "610 MB",
         requiresDownload = true,
         isRecommended = true,
         recommendedBadgeText = "Recommended",
         optionalModelId = OptionalEngineModelId.QWEN3_06B,
-        estimateRealTimeFactor = 0.50f
+        estimateRealTimeFactor = 0.55f
     ),
     QWEN25_05B(
         rank = 5,
