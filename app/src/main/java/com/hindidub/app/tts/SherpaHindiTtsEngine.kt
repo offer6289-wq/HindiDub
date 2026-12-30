@@ -97,6 +97,11 @@ object TtsEngineHelpers {
                     detail.contains("Piper", ignoreCase = true) ||
                     detail.contains("Kokoro", ignoreCase = true) ||
                     detail.contains("Supertonic", ignoreCase = true) ||
+                    detail.contains("Whisper", ignoreCase = true) ||
+                    detail.contains("Qwen", ignoreCase = true) ||
+                    detail.contains("Hinglish", ignoreCase = true) ||
+                    detail.contains("RAM", ignoreCase = true) ||
+                    detail.contains("English", ignoreCase = true) ||
                     detail.contains("OfflineTts", ignoreCase = true) ||
                     detail.contains("voice", ignoreCase = true) ||
                     detail.contains("model", ignoreCase = true) ||

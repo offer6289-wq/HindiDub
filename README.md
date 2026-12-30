@@ -2,6 +2,18 @@
 
 An on-device Android app (Kotlin + Jetpack Compose, `minSdk 26`, `targetSdk 35`, `arm64-v8a`) that dubs videos into Hindi **fully on the phone** with **smooth, timeline-synced neural Hindi speech**.
 
+## What's New in v1.3.0
+- **Choose-able ASR + Translation Modes (`Sunne aur translate karne ka mode`):** Mix any of 4 combinations in Settings (default remains `TinyASR + ML Kit`):
+  - **Choice A — Kaun sunega (ASR):**
+    - **Fast: TinyASR** (default) — small download, fast, multi-language.
+    - **Quality English: Whisper `small.en`** (`190 MB`, `ggml-small.en-q5_1.bin`, `whisper.cpp v1.9.6` MIT, `arm64-v8a` JNI) — much higher English accuracy, English-only guard with TinyASR suggestion, chunked 30s/2s-overlap streaming with token timestamps & deduplication.
+  - **Choice B — Kaise translate hoga (Style):**
+    - **Normal Hindi: ML Kit Translate** (default) — fast formal/shuddh Hindi.
+    - **Hinglish (roz-marra wali Hindi): Qwen2.5-1.5B-Instruct** (`1.04 GB`, `qwen2.5-1.5b-instruct-q4_k_m.gguf`, `llama.cpp v1.2.0` MIT + Apache-2.0, `arm64-v8a` JNI) — everyday spoken Hinglish in **Devanagari script ONLY** (zero Roman letters so Hindi TTS pronounces English loanwords naturally), numbered batch validation with retry → per-segment LLM → ML Kit fallback.
+- **Resumable In-App Model Downloads:** Pause/Resume (HTTP Range), Retry, exact size + SHA-256 verification, Delete (deleting a selected model safely switches back to default with a notice). Neither optional model is bundled in the APK.
+- **Memory & Mode-Aware Cache Safety:** Only one heavy native model in RAM at a time (`ASR → unload → Translation → unload → TTS → unload`), free-RAM/storage checks, and two-tier cache keys (full key includes ASR + Translation mode; ASR-only cache lets switching `Normal Hindi ↔ Hinglish` skip ASR).
+- **Isolated Native Libraries:** `libwhisper_jni.so` (1.3 MB) and `libllama_jni.so` (4.6 MB), both stripped, 16 KB page-aligned, `-fvisibility=hidden -Wl,--exclude-libs,ALL` (zero exported `ggml_*` symbols).
+
 ## What's Fixed in v1.2.2
 - **Fixed `Cannot coerce value to an empty range: maximum 1.48 is less than minimum ...` crash** across Piper, Kokoro, and Supertonic 3 during re-synthesis when a fast segment's `currentSpeed` was between `1.40×` and `1.46×` (causing `currentSpeed + 0.08f > MAX_MODEL_SPEED (1.48f)`).
 - **Hardened end-of-video timeline bounds** in `TimelineMath` and `WsolaTimeStretcher` so no `.coerceIn(...)` call can ever receive an empty range.
@@ -48,6 +60,9 @@ curl -fL "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-
 # 2. Clone & build TinyASR static library for arm64-v8a
 ./scripts/build_tinyasr_android.sh
 
-# 3. Run unit tests & build debug APK
+# 3. Clone & build whisper.cpp + llama.cpp JNI libraries for arm64-v8a
+./scripts/build_native_deps.sh
+
+# 4. Run unit tests & build debug APK
 gradle testDebugUnitTest assembleDebug
 ```

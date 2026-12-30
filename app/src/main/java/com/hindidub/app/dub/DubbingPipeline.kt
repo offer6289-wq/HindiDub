@@ -1,15 +1,19 @@
 package com.hindidub.app.dub
 
+import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import android.os.StatFs
 import android.util.Log
 import com.hindidub.app.asr.TinyAsrTranscriber
+import com.hindidub.app.asr.WhisperTranscriber
 import com.hindidub.app.audio.AudioExtractor
 import com.hindidub.app.cache.CachedTranscriptEntry
 import com.hindidub.app.cache.TranscriptCache
 import com.hindidub.app.media.AudioOnlyExporter
 import com.hindidub.app.media.VideoMuxerEngine
+import com.hindidub.app.model.OptionalEngineModelId
+import com.hindidub.app.model.OptionalEngineModelManager
 import com.hindidub.app.model.PipelinePlan
 import com.hindidub.app.model.PipelineStage
 import com.hindidub.app.model.PipelineStepItem
@@ -18,9 +22,12 @@ import com.hindidub.app.model.SourceLanguage
 import com.hindidub.app.model.StepState
 import com.hindidub.app.model.TranscriptSegment
 import com.hindidub.app.settings.AppSettings
+import com.hindidub.app.settings.AsrEngineId
 import com.hindidub.app.settings.OutputMode
+import com.hindidub.app.settings.TranslationModeId
 import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.translate.HindiTranslator
+import com.hindidub.app.translate.QwenHinglishTranslator
 import com.hindidub.app.tts.SherpaHindiTtsEngine
 import com.hindidub.app.tts.TtsModelManager
 import com.hindidub.app.youtube.YouTubeExtractor
@@ -43,15 +50,20 @@ interface PipelineCallbacks {
 }
 
 /**
- * Complete HindiDub pipeline with:
- * - Real live stage-by-stage checklist reporting (including cache skips & audio-only steps).
- * - Zero-truncation Hindi speech fitting: calibrated initial speed per model/voice +
- *   post-synthesis duration check + automatic faster re-synthesis (up to 1.48x) + gentle WSOLA.
+ * Complete HindiDub pipeline supporting all 4 combinations of:
+ * - ASR: TinyASR (default) or Whisper small.en
+ * - Translation: ML Kit Normal Hindi (default) or Qwen2.5-1.5B Hinglish
+ *
+ * Enforces strict single-heavy-model RAM safety:
+ *   ASR -> unload -> Translation -> unload -> TTS -> unload
  */
 class DubbingPipeline(
     private val context: Context,
     private val transcriber: TinyAsrTranscriber,
+    private val whisperTranscriber: WhisperTranscriber,
     private val translator: HindiTranslator,
+    private val qwenTranslator: QwenHinglishTranslator,
+    private val optionalModelManager: OptionalEngineModelManager,
     private val ttsModelManager: TtsModelManager,
     private val ttsEngine: SherpaHindiTtsEngine,
     private val transcriptCache: TranscriptCache
@@ -66,16 +78,11 @@ class DubbingPipeline(
         val watchUrl = YouTubeUrlHelper.normalizeWatchUrl(youtubeUrl)
             ?: throw IOException("Please enter a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...).")
 
+        validateOptionalModesBeforeStart(settings, sourceLanguage)
+
         val isAudioOnly = settings.outputMode == OutputMode.AUDIO_ONLY
         val needsModelDownload = !ttsModelManager.isDownloaded(settings.selectedTtsModel)
-        val plan = PipelinePlan.buildSteps(
-            needsTtsModelDownload = needsModelDownload,
-            isYouTube = true,
-            isAudioOnly = isAudioOnly,
-            audioFormatLabel = settings.audioFormat.extension.uppercase(),
-            modelShortName = settings.selectedTtsModel.shortName,
-            saveFolderLabel = settings.effectiveSaveFolderDisplay()
-        )
+        val plan = buildPlan(needsModelDownload, isYouTube = true, isAudioOnly = isAudioOnly, settings = settings)
         callbacks.onPlanReady(plan)
 
         checkFreeDiskSpace(minFreeBytes = if (isAudioOnly) 180L * 1024L * 1024L else 300L * 1024L * 1024L)
@@ -87,8 +94,14 @@ class DubbingPipeline(
                 currentCoroutineContext().ensureActive()
             }
 
-            val cacheKey = transcriptCache.keyForYouTube(watchUrl, sourceLanguage)
+            val cacheKey = transcriptCache.keyForYouTube(
+                watchUrl, sourceLanguage, settings.asrEngine, settings.translationMode
+            )
+            val asrCacheKey = transcriptCache.asrKeyForYouTube(
+                watchUrl, sourceLanguage, settings.asrEngine
+            )
             val cached = transcriptCache.get(cacheKey)
+            val cachedAsr = if (cached == null) transcriptCache.get(asrCacheKey) else null
 
             val what = if (isAudioOnly) "YouTube audio" else "YouTube video"
             callbacks.onStepUpdate(PipelinePlan.STEP_DOWNLOAD_INPUT, StepState.ACTIVE, "Resolving $what...", 0.02f)
@@ -122,11 +135,16 @@ class DubbingPipeline(
                 durationMs = inspectedDurationMs,
                 settings = settings,
                 cacheKey = cacheKey,
+                asrCacheKey = asrCacheKey,
                 cachedEntry = cached,
+                cachedAsrEntry = cachedAsr,
                 jobTempDir = jobTempDir,
                 callbacks = callbacks
             )
         } finally {
+            transcriber.releaseModel()
+            whisperTranscriber.releaseModel()
+            qwenTranslator.releaseModel()
             ttsEngine.release()
             runCatching { jobTempDir.deleteRecursively() }
         }
@@ -141,16 +159,11 @@ class DubbingPipeline(
         settings: AppSettings,
         callbacks: PipelineCallbacks
     ): SavedDubResult {
+        validateOptionalModesBeforeStart(settings, sourceLanguage)
+
         val isAudioOnly = settings.outputMode == OutputMode.AUDIO_ONLY
         val needsModelDownload = !ttsModelManager.isDownloaded(settings.selectedTtsModel)
-        val plan = PipelinePlan.buildSteps(
-            needsTtsModelDownload = needsModelDownload,
-            isYouTube = false,
-            isAudioOnly = isAudioOnly,
-            audioFormatLabel = settings.audioFormat.extension.uppercase(),
-            modelShortName = settings.selectedTtsModel.shortName,
-            saveFolderLabel = settings.effectiveSaveFolderDisplay()
-        )
+        val plan = buildPlan(needsModelDownload, isYouTube = false, isAudioOnly = isAudioOnly, settings = settings)
         callbacks.onPlanReady(plan)
 
         checkFreeDiskSpace(minFreeBytes = 180L * 1024L * 1024L)
@@ -172,9 +185,19 @@ class DubbingPipeline(
                 displayName = displayName,
                 sizeBytes = sizeBytes,
                 durationMs = effectiveDur,
-                sourceLanguage = sourceLanguage
+                sourceLanguage = sourceLanguage,
+                asrEngine = settings.asrEngine,
+                translationMode = settings.translationMode
+            )
+            val asrCacheKey = transcriptCache.asrKeyForLocalFile(
+                displayName = displayName,
+                sizeBytes = sizeBytes,
+                durationMs = effectiveDur,
+                sourceLanguage = sourceLanguage,
+                asrEngine = settings.asrEngine
             )
             val cached = transcriptCache.get(cacheKey)
+            val cachedAsr = if (cached == null) transcriptCache.get(asrCacheKey) else null
 
             return runCoreDubbing(
                 videoUri = if (!isAudioOnly) uri else null,
@@ -184,13 +207,65 @@ class DubbingPipeline(
                 durationMs = effectiveDur,
                 settings = settings,
                 cacheKey = cacheKey,
+                asrCacheKey = asrCacheKey,
                 cachedEntry = cached,
+                cachedAsrEntry = cachedAsr,
                 jobTempDir = jobTempDir,
                 callbacks = callbacks
             )
         } finally {
+            transcriber.releaseModel()
+            whisperTranscriber.releaseModel()
+            qwenTranslator.releaseModel()
             ttsEngine.release()
             runCatching { jobTempDir.deleteRecursively() }
+        }
+    }
+
+    private fun buildPlan(
+        needsModelDownload: Boolean,
+        isYouTube: Boolean,
+        isAudioOnly: Boolean,
+        settings: AppSettings
+    ): List<PipelineStepItem> {
+        val asrStepLabel = when (settings.asrEngine) {
+            AsrEngineId.TINYASR -> "Listening / extracting text (TinyASR)"
+            AsrEngineId.WHISPER_SMALL_EN -> "Whisper text nikal raha hai…"
+        }
+        val translateStepLabel = when (settings.translationMode) {
+            TranslationModeId.MLKIT_HINDI -> "Translating to Hindi (ML Kit)"
+            TranslationModeId.QWEN_HINGLISH -> "Hinglish me translate ho raha hai (Qwen)…"
+        }
+        return PipelinePlan.buildSteps(
+            needsTtsModelDownload = needsModelDownload,
+            isYouTube = isYouTube,
+            isAudioOnly = isAudioOnly,
+            audioFormatLabel = settings.audioFormat.extension.uppercase(),
+            modelShortName = settings.selectedTtsModel.shortName,
+            saveFolderLabel = settings.effectiveSaveFolderDisplay(),
+            asrStepLabel = asrStepLabel,
+            translateStepLabel = translateStepLabel
+        )
+    }
+
+    /**
+     * Never silently substitutes another engine if the user explicitly chose Whisper or Qwen.
+     */
+    private fun validateOptionalModesBeforeStart(settings: AppSettings, sourceLanguage: SourceLanguage) {
+        if (settings.asrEngine == AsrEngineId.WHISPER_SMALL_EN) {
+            if (!optionalModelManager.isDownloaded(OptionalEngineModelId.WHISPER_SMALL_EN)) {
+                throw IOException("Whisper small.en model (190 MB) is not downloaded yet. Download it in Settings or switch to Fast (TinyASR).")
+            }
+            if (sourceLanguage != SourceLanguage.ENGLISH) {
+                throw IOException("Whisper small.en is for English videos only. Pick English as source language or switch to Fast (TinyASR) mode.")
+            }
+            checkFreeRam(OptionalEngineModelId.WHISPER_SMALL_EN.minFreeRamMb, "Whisper small.en")
+        }
+        if (settings.translationMode == TranslationModeId.QWEN_HINGLISH) {
+            if (!optionalModelManager.isDownloaded(OptionalEngineModelId.QWEN_HINGLISH)) {
+                throw IOException("Qwen Hinglish model (1.04 GB) is not downloaded yet. Download it in Settings or switch to Normal Hindi (ML Kit).")
+            }
+            checkFreeRam(OptionalEngineModelId.QWEN_HINGLISH.minFreeRamMb, "Qwen2.5-1.5B Hinglish")
         }
     }
 
@@ -221,7 +296,9 @@ class DubbingPipeline(
         durationMs: Long,
         settings: AppSettings,
         cacheKey: String,
+        asrCacheKey: String,
         cachedEntry: CachedTranscriptEntry?,
+        cachedAsrEntry: CachedTranscriptEntry?,
         jobTempDir: File,
         callbacks: PipelineCallbacks
     ): SavedDubResult {
@@ -231,77 +308,149 @@ class DubbingPipeline(
         try {
             val translatedSegments: List<TranscriptSegment> = if (cachedEntry != null && cachedEntry.segments.isNotEmpty()) {
                 usedCache = true
-                Log.i(TAG, "Cache HIT ($cacheKey): reusing ${cachedEntry.segments.size} translated segments")
+                Log.i(TAG, "Full Cache HIT ($cacheKey): reusing ${cachedEntry.segments.size} segments (${settings.modeSummaryShort()})")
                 callbacks.onSegmentsUpdated(cachedEntry.segments)
                 callbacks.onStepUpdate(PipelinePlan.STEP_EXTRACT_AUDIO, StepState.SKIPPED_CACHED, "Cached")
-                callbacks.onStepUpdate(PipelinePlan.STEP_LISTEN_ASR, StepState.SKIPPED_CACHED, "Cached (${cachedEntry.segments.size} lines)")
-                callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.SKIPPED_CACHED, "Cached Hindi translation")
+                callbacks.onStepUpdate(PipelinePlan.STEP_LISTEN_ASR, StepState.SKIPPED_CACHED, "Cached (${cachedEntry.segments.size} lines, ${settings.asrEngine.shortName})")
+                callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.SKIPPED_CACHED, "Cached (${settings.translationMode.shortName})")
                 callbacks.onStage(
                     PipelineStage.TRANSLATING,
                     1f,
-                    "Cached transcript & Hindi translation (${cachedEntry.segments.size} lines)"
+                    "Cached ${settings.modeSummaryShort()} (${cachedEntry.segments.size} lines)"
                 )
                 cachedEntry.segments
             } else {
-                // Step 1: Extract audio + TinyASR speech-to-text with exact word timestamps
-                callbacks.onStepUpdate(PipelinePlan.STEP_EXTRACT_AUDIO, StepState.ACTIVE, "Opening audio stream...", 0.1f)
-                var markedExtractDone = false
-                val rawSegments = transcriber.transcribeVideo(
-                    uri = audioUri,
-                    language = sourceLanguage,
-                    durationMs = durationMs,
-                    onStage = { stage, prog, detail ->
+                // Step 1: ASR (TinyASR or Whisper) — reuse ASR-only cache if only translation mode changed!
+                val mergedSegments: List<TranscriptSegment> = if (cachedAsrEntry != null && cachedAsrEntry.segments.isNotEmpty()) {
+                    Log.i(TAG, "ASR Cache HIT ($asrCacheKey): skipping ${settings.asrEngine.shortName}, re-running ${settings.translationMode.shortName}")
+                    callbacks.onSegmentsUpdated(cachedAsrEntry.segments)
+                    callbacks.onStepUpdate(PipelinePlan.STEP_EXTRACT_AUDIO, StepState.SKIPPED_CACHED, "Cached")
+                    callbacks.onStepUpdate(PipelinePlan.STEP_LISTEN_ASR, StepState.SKIPPED_CACHED, "Cached (${cachedAsrEntry.segments.size} lines, ${settings.asrEngine.shortName})")
+                    cachedAsrEntry.segments
+                } else {
+                    callbacks.onStepUpdate(PipelinePlan.STEP_EXTRACT_AUDIO, StepState.ACTIVE, "Opening audio stream...", 0.1f)
+                    var markedExtractDone = false
+                    val onAsrStage: (PipelineStage, Float, String) -> Unit = { stage, prog, detail ->
                         if (!markedExtractDone && stage == PipelineStage.LISTENING && prog > 0.01f) {
                             markedExtractDone = true
                             callbacks.onStepUpdate(PipelinePlan.STEP_EXTRACT_AUDIO, StepState.DONE, "Audio ready", 1f)
                         }
                         callbacks.onStepUpdate(PipelinePlan.STEP_LISTEN_ASR, StepState.ACTIVE, detail, prog)
                         callbacks.onStage(stage, prog, detail)
-                    },
-                    onSegment = { seg ->
+                    }
+                    val onAsrSeg: (TranscriptSegment) -> Unit = { seg ->
                         callbacks.onSegment(seg)
                         callbacks.onLiveLines(original = seg.text)
                     }
-                )
-                if (!markedExtractDone) {
-                    callbacks.onStepUpdate(PipelinePlan.STEP_EXTRACT_AUDIO, StepState.DONE, "Audio ready", 1f)
-                }
 
-                if (rawSegments.isEmpty()) {
-                    throw IOException("No speech was detected in this video, so there is nothing to dub.")
-                }
+                    val rawSegments = try {
+                        when (settings.asrEngine) {
+                            AsrEngineId.TINYASR -> transcriber.transcribeVideo(
+                                uri = audioUri,
+                                language = sourceLanguage,
+                                durationMs = durationMs,
+                                onStage = onAsrStage,
+                                onSegment = onAsrSeg
+                            )
+                            AsrEngineId.WHISPER_SMALL_EN -> whisperTranscriber.transcribeVideo(
+                                uri = audioUri,
+                                sourceLanguage = sourceLanguage,
+                                durationMs = durationMs,
+                                onStage = onAsrStage,
+                                onSegment = onAsrSeg
+                            )
+                        }
+                    } finally {
+                        // Strict RAM hygiene: unload ASR before loading Translation or TTS
+                        transcriber.releaseModel()
+                        whisperTranscriber.releaseModel()
+                    }
 
-                val mergedSegments = SegmentMerger.mergeShortSegments(rawSegments)
-                callbacks.onStepUpdate(
-                    PipelinePlan.STEP_LISTEN_ASR,
-                    StepState.DONE,
-                    "${mergedSegments.size} segments extracted",
-                    1f
-                )
-                callbacks.onSegmentsUpdated(mergedSegments)
+                    if (!markedExtractDone) {
+                        callbacks.onStepUpdate(PipelinePlan.STEP_EXTRACT_AUDIO, StepState.DONE, "Audio ready", 1f)
+                    }
+
+                    if (rawSegments.isEmpty()) {
+                        throw IOException("No speech was detected in this video, so there is nothing to dub.")
+                    }
+
+                    val merged = SegmentMerger.mergeShortSegments(rawSegments)
+                    callbacks.onStepUpdate(
+                        PipelinePlan.STEP_LISTEN_ASR,
+                        StepState.DONE,
+                        "${merged.size} segments (${settings.asrEngine.shortName})",
+                        1f
+                    )
+                    callbacks.onSegmentsUpdated(merged)
+
+                    // Save ASR-only cache so switching translation mode later skips ASR completely
+                    transcriptCache.put(
+                        CachedTranscriptEntry(
+                            key = asrCacheKey,
+                            durationMs = durationMs,
+                            title = displayName,
+                            segments = merged,
+                            createdAtMs = System.currentTimeMillis()
+                        )
+                    )
+                    merged
+                }
 
                 currentCoroutineContext().ensureActive()
 
-                // Step 2: ML Kit translate each segment to Hindi
-                callbacks.onStepUpdate(
-                    PipelinePlan.STEP_TRANSLATE,
-                    StepState.ACTIVE,
-                    "Translating ${mergedSegments.size} lines...",
-                    0f
-                )
-                callbacks.onStage(PipelineStage.TRANSLATING, 0f, "Translating ${mergedSegments.size} segments to Hindi...")
-                val translated = translator.translateSegments(
-                    segments = mergedSegments,
-                    source = sourceLanguage,
-                    onProgress = { done, total, latestHindi ->
-                        val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
-                        val detail = "Translating: $done / $total"
-                        callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
-                        callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
-                        if (latestHindi.isNotBlank()) callbacks.onLiveLines(hindi = latestHindi)
+                // Step 2: Translate (ML Kit Normal Hindi OR Qwen2.5-1.5B Hinglish)
+                val startDetail = when (settings.translationMode) {
+                    TranslationModeId.MLKIT_HINDI -> "Translating ${mergedSegments.size} lines..."
+                    TranslationModeId.QWEN_HINGLISH -> "Loading Qwen2.5-1.5B for Hinglish…"
+                }
+                callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, startDetail, 0f)
+                callbacks.onStage(PipelineStage.TRANSLATING, 0f, startDetail)
+
+                val translated: List<TranscriptSegment>
+                val doneDetail: String
+                when (settings.translationMode) {
+                    TranslationModeId.MLKIT_HINDI -> {
+                        translated = translator.translateSegments(
+                            segments = mergedSegments,
+                            source = sourceLanguage,
+                            onProgress = { done, total, latestHindi ->
+                                val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                                val detail = "Translating: $done / $total"
+                                callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
+                                callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
+                                if (latestHindi.isNotBlank()) callbacks.onLiveLines(hindi = latestHindi)
+                            }
+                        )
+                        doneDetail = "${translated.size} lines (ML Kit)"
                     }
-                )
-                callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.DONE, "${translated.size} lines in Hindi", 1f)
+
+                    TranslationModeId.QWEN_HINGLISH -> {
+                        val stats = try {
+                            qwenTranslator.translateSegments(
+                                segments = mergedSegments,
+                                source = sourceLanguage,
+                                onProgress = { done, total, latestHinglish ->
+                                    val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                                    val detail = "Hinglish (Qwen): $done / $total"
+                                    callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
+                                    callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
+                                    if (latestHinglish.isNotBlank()) callbacks.onLiveLines(hindi = latestHinglish)
+                                }
+                            )
+                        } finally {
+                            // Unload Qwen LLM RAM before TTS model loads
+                            qwenTranslator.releaseModel()
+                        }
+                        translated = stats.segments
+                        doneDetail = if (stats.mlKitFallbackCount > 0) {
+                            "${translated.size} Hinglish lines (${stats.mlKitFallbackCount} ML Kit fallback)"
+                        } else {
+                            "${translated.size} Hinglish lines (Qwen)"
+                        }
+                    }
+                }
+
+                callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.DONE, doneDetail, 1f)
                 callbacks.onSegmentsUpdated(translated)
 
                 transcriptCache.put(
@@ -454,8 +603,8 @@ class DubbingPipeline(
                 sizeBytes = muxResult.sizeBytes,
                 segmentCount = translatedSegments.size,
                 placedClips = muxResult.placedClips,
-                truncatedClips = 0, // Zero truncation guaranteed!
-                modelUsed = modelId.shortName,
+                truncatedClips = 0,
+                modelUsed = "${settings.modeSummaryShort()} • ${modelId.shortName}",
                 usedCache = usedCache
             )
         } catch (e: CancellationException) {
@@ -463,11 +612,6 @@ class DubbingPipeline(
         }
     }
 
-    /**
-     * Synthesizes a Hindi clip with per-model/voice calibrated initial speed, trims silence,
-     * measures the real spoken duration, and **re-synthesizes faster** (up to 1.48x, max 2 retries)
-     * if the clip still exceeds `availableWindowMs`. Never cuts a sentence off.
-     */
     private suspend fun synthesizeFittedClip(
         modelId: TtsModelId,
         speakerId: Int,
@@ -487,7 +631,6 @@ class DubbingPipeline(
         var ok = ttsEngine.synthesizeToWav(modelId, speakerId, hindiText, speed, outFile)
         if (!ok) return false
 
-        // Up to 2 faster re-synthesis passes so natural model prosody absorbs most of the speed-up
         repeat(2) {
             currentCoroutineContext().ensureActive()
             val trimmedMs = measureTrimmedDurationMs(outFile) ?: return ok
@@ -523,19 +666,35 @@ class DubbingPipeline(
         }
     }
 
-    private fun createJobTempDir(): File {
-        return File(context.cacheDir, "$JOB_DIR_PREFIX${System.currentTimeMillis()}").apply {
-            mkdirs()
-        }
-    }
+    private fun createJobTempDir(): File =
+        File(context.cacheDir, "$JOB_DIR_PREFIX${System.currentTimeMillis()}").apply { mkdirs() }
 
     private fun checkFreeDiskSpace(minFreeBytes: Long) {
         try {
-            val stats = StatFs(context.cacheDir.absolutePath)
-            val avail = stats.availableBytes
+            val avail = StatFs(context.cacheDir.absolutePath).availableBytes
             if (avail < minFreeBytes) {
                 val mb = avail / (1024L * 1024L)
                 throw IOException("Low storage space ($mb MB free). Please free at least ${minFreeBytes / (1024L * 1024L)} MB and try again.")
+            }
+        } catch (e: IOException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun checkFreeRam(minAvailMb: Long, label: String) {
+        try {
+            val am = context.getSystemService(ActivityManager::class.java) ?: return
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            val availMb = info.availMem / (1024L * 1024L)
+            if (info.lowMemory || availMb < minAvailMb) {
+                Log.w(TAG, "Low RAM warning for $label: ${availMb}MB free (recommended ${minAvailMb}MB)")
+                if (availMb < (minAvailMb * 0.55).toLong()) {
+                    throw IOException(
+                        "Not enough free RAM for $label (${availMb} MB free, need about $minAvailMb MB). Close background apps and retry."
+                    )
+                }
             }
         } catch (e: IOException) {
             throw e

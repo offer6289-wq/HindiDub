@@ -108,6 +108,19 @@ class HindiTranslator {
         result
     }
 
+    suspend fun translateSingle(text: String, source: SourceLanguage): String = withContext(Dispatchers.IO) {
+        val clean = text.trim()
+        if (clean.isEmpty() || source == SourceLanguage.HINDI) return@withContext clean
+        try {
+            val translator = getOrCreateTranslator(source)
+            translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitTask()
+            translator.translate(clean).awaitTask().trim().ifEmpty { clean }
+        } catch (e: Exception) {
+            Log.w(TAG, "ML Kit fallback failed for segment: ${e.message}")
+            clean
+        }
+    }
+
     private fun getOrCreateTranslator(source: SourceLanguage): Translator {
         if (cachedSource == source && cachedTranslator != null) {
             return cachedTranslator!!

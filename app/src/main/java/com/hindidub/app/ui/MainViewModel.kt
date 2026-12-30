@@ -13,6 +13,9 @@ import com.hindidub.app.cache.CacheStats
 import com.hindidub.app.cache.TranscriptCache
 import com.hindidub.app.model.ModelDownloadItem
 import com.hindidub.app.model.ModelSetupState
+import com.hindidub.app.model.OptionalEngineModelId
+import com.hindidub.app.model.OptionalEngineModelManager
+import com.hindidub.app.model.OptionalModelStatus
 import com.hindidub.app.model.PipelineStage
 import com.hindidub.app.model.PipelineStepItem
 import com.hindidub.app.model.SavedDubResult
@@ -22,9 +25,11 @@ import com.hindidub.app.model.VideoMetadata
 import com.hindidub.app.service.DubbingForegroundService
 import com.hindidub.app.service.DubbingSessionBus
 import com.hindidub.app.settings.AppSettings
+import com.hindidub.app.settings.AsrEngineId
 import com.hindidub.app.settings.AudioOutputFormat
 import com.hindidub.app.settings.OutputMode
 import com.hindidub.app.settings.SettingsStore
+import com.hindidub.app.settings.TranslationModeId
 import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.translate.HindiTranslator
 import com.hindidub.app.tts.TtsModelManager
@@ -55,6 +60,7 @@ data class MainUiState(
     val modelSetupState: ModelSetupState = ModelSetupState.Checking,
     val appSettings: AppSettings = AppSettings(),
     val ttsModelStatuses: Map<TtsModelId, TtsModelStatus> = emptyMap(),
+    val optionalModelStatuses: Map<OptionalEngineModelId, OptionalModelStatus> = emptyMap(),
     val cacheStats: CacheStats = CacheStats(0, 0L),
     val selectedVideo: VideoMetadata? = null,
     val pipelineStage: PipelineStage = PipelineStage.IDLE,
@@ -71,6 +77,8 @@ data class MainUiState(
     val voicePreviewState: VoicePreviewState = VoicePreviewState.Idle,
     val isServiceRunning: Boolean = false,
     val errorMessage: String? = null,
+    val infoMessage: String? = null,
+    val missingOptionalModePrompt: Boolean = false,
     val expandedSegmentIds: Set<Int> = emptySet(),
     val showLimitsDialog: Boolean = false
 ) {
@@ -87,6 +95,23 @@ data class MainUiState(
         get() = modelSetupState is ModelSetupState.Ready &&
             (modelSetupState as ModelSetupState.Ready).language == selectedLanguage
 
+    val isSelectedAsrDownloaded: Boolean
+        get() = when (appSettings.asrEngine) {
+            AsrEngineId.TINYASR -> true
+            AsrEngineId.WHISPER_SMALL_EN ->
+                optionalModelStatuses[OptionalEngineModelId.WHISPER_SMALL_EN] is OptionalModelStatus.Downloaded
+        }
+
+    val isSelectedTranslationDownloaded: Boolean
+        get() = when (appSettings.translationMode) {
+            TranslationModeId.MLKIT_HINDI -> true
+            TranslationModeId.QWEN_HINGLISH ->
+                optionalModelStatuses[OptionalEngineModelId.QWEN_HINGLISH] is OptionalModelStatus.Downloaded
+        }
+
+    val hasMissingSelectedOptionalModel: Boolean
+        get() = !isSelectedAsrDownloaded || !isSelectedTranslationDownloaded
+
     val isSelectedTtsDownloaded: Boolean
         get() = ttsModelStatuses[appSettings.selectedTtsModel] is TtsModelStatus.Downloaded
 
@@ -94,9 +119,15 @@ data class MainUiState(
         get() = YouTubeUrlHelper.isValidYouTubeUrl(youtubeUrl)
 
     val canStartDubbing: Boolean
-        get() = isAsrModelsReady && !isBusy && when (inputMode) {
-            InputSourceMode.LOCAL_FILE -> selectedVideo != null && selectedVideo.hasAudioTrack
-            InputSourceMode.YOUTUBE_URL -> isYouTubeUrlValid
+        get() {
+            val baseReady = when (appSettings.asrEngine) {
+                AsrEngineId.TINYASR -> isAsrModelsReady
+                AsrEngineId.WHISPER_SMALL_EN -> true // validated explicitly in startDubbing() so user gets clear download prompt
+            }
+            return baseReady && !isBusy && when (inputMode) {
+                InputSourceMode.LOCAL_FILE -> selectedVideo != null && selectedVideo.hasAudioTrack
+                InputSourceMode.YOUTUBE_URL -> isYouTubeUrlValid
+            }
         }
 
     val totalWordCount: Int
@@ -111,6 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val settingsStore = SettingsStore(appContext)
     private val asrModelManager = ModelManager(appContext)
+    private val optionalModelManager = OptionalEngineModelManager(appContext)
     private val translator = HindiTranslator()
     private val ttsModelManager = TtsModelManager(appContext)
     private val voicePreviewManager = VoicePreviewManager(appContext, ttsModelManager)
@@ -120,6 +152,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             appSettings = settingsStore.settings.value,
             ttsModelStatuses = ttsModelManager.statuses.value,
+            optionalModelStatuses = optionalModelManager.statuses.value,
             cacheStats = transcriptCache.stats()
         )
     )
@@ -128,10 +161,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var asrDownloadJob: Job? = null
     private var voicePreviewJob: Job? = null
     private val ttsDownloadJobs = mutableMapOf<TtsModelId, Job>()
+    private val optionalDownloadJobs = mutableMapOf<OptionalEngineModelId, Job>()
 
     init {
         observeSettings()
         observeTtsModelStatuses()
+        observeOptionalModelStatuses()
         observeVoicePreview()
         observeServiceBus()
         ensureAsrModelsReady(SourceLanguage.ENGLISH)
@@ -149,6 +184,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             ttsModelManager.statuses.collect { statuses ->
                 _uiState.update { it.copy(ttsModelStatuses = statuses) }
+            }
+        }
+    }
+
+    private fun observeOptionalModelStatuses() {
+        viewModelScope.launch {
+            optionalModelManager.statuses.collect { statuses ->
+                _uiState.update { it.copy(optionalModelStatuses = statuses) }
             }
         }
     }
@@ -199,6 +242,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openSettings() {
         ttsModelManager.refreshStatuses()
+        optionalModelManager.refreshStatuses()
         _uiState.update {
             it.copy(
                 showSettingsScreen = true,
@@ -210,6 +254,113 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeSettings() {
         stopVoicePreview()
         _uiState.update { it.copy(showSettingsScreen = false) }
+    }
+
+    // --- ASR & Translation Mode Selection (v1.3.0) ---
+    fun selectAsrEngine(engine: AsrEngineId) {
+        if (_uiState.value.isBusy) return
+        when (engine) {
+            AsrEngineId.TINYASR -> {
+                settingsStore.setAsrEngine(AsrEngineId.TINYASR)
+                _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
+            }
+            AsrEngineId.WHISPER_SMALL_EN -> {
+                if (optionalModelManager.isDownloaded(OptionalEngineModelId.WHISPER_SMALL_EN)) {
+                    settingsStore.setAsrEngine(AsrEngineId.WHISPER_SMALL_EN)
+                    _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
+                } else {
+                    downloadOptionalModel(OptionalEngineModelId.WHISPER_SMALL_EN, autoSelectOnComplete = true)
+                }
+            }
+        }
+    }
+
+    fun selectTranslationMode(mode: TranslationModeId) {
+        if (_uiState.value.isBusy) return
+        when (mode) {
+            TranslationModeId.MLKIT_HINDI -> {
+                settingsStore.setTranslationMode(TranslationModeId.MLKIT_HINDI)
+                _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
+            }
+            TranslationModeId.QWEN_HINGLISH -> {
+                if (optionalModelManager.isDownloaded(OptionalEngineModelId.QWEN_HINGLISH)) {
+                    settingsStore.setTranslationMode(TranslationModeId.QWEN_HINGLISH)
+                    _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
+                } else {
+                    downloadOptionalModel(OptionalEngineModelId.QWEN_HINGLISH, autoSelectOnComplete = true)
+                }
+            }
+        }
+    }
+
+    fun downloadOptionalModel(id: OptionalEngineModelId, autoSelectOnComplete: Boolean = false) {
+        if (optionalDownloadJobs[id]?.isActive == true) return
+        optionalDownloadJobs[id] = viewModelScope.launch {
+            try {
+                optionalModelManager.downloadModel(id)
+                if (autoSelectOnComplete) {
+                    when (id) {
+                        OptionalEngineModelId.WHISPER_SMALL_EN -> {
+                            settingsStore.setAsrEngine(AsrEngineId.WHISPER_SMALL_EN)
+                            _uiState.update {
+                                it.copy(
+                                    missingOptionalModePrompt = false,
+                                    infoMessage = "Whisper small.en ready and selected."
+                                )
+                            }
+                        }
+                        OptionalEngineModelId.QWEN_HINGLISH -> {
+                            settingsStore.setTranslationMode(TranslationModeId.QWEN_HINGLISH)
+                            _uiState.update {
+                                it.copy(
+                                    missingOptionalModePrompt = false,
+                                    infoMessage = "Hinglish (Qwen2.5-1.5B) ready and selected."
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Optional model download failed for ${id.id}: ${e.message}")
+            }
+        }
+    }
+
+    fun pauseOptionalDownload(id: OptionalEngineModelId) {
+        optionalDownloadJobs.remove(id)?.cancel()
+        optionalModelManager.markPaused(id)
+    }
+
+    fun deleteOptionalModel(id: OptionalEngineModelId) {
+        optionalDownloadJobs.remove(id)?.cancel()
+        optionalModelManager.deleteModel(id)
+        val cur = settingsStore.settings.value
+        when (id) {
+            OptionalEngineModelId.WHISPER_SMALL_EN -> {
+                if (cur.asrEngine == AsrEngineId.WHISPER_SMALL_EN) {
+                    settingsStore.setAsrEngine(AsrEngineId.TINYASR)
+                    _uiState.update {
+                        it.copy(
+                            infoMessage = "Whisper model deleted. Switched back to default Fast (TinyASR) mode.",
+                            missingOptionalModePrompt = false
+                        )
+                    }
+                }
+            }
+            OptionalEngineModelId.QWEN_HINGLISH -> {
+                if (cur.translationMode == TranslationModeId.QWEN_HINGLISH) {
+                    settingsStore.setTranslationMode(TranslationModeId.MLKIT_HINDI)
+                    _uiState.update {
+                        it.copy(
+                            infoMessage = "Qwen Hinglish model deleted. Switched back to default Normal Hindi (ML Kit) mode.",
+                            missingOptionalModePrompt = false
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // --- Settings actions ---
@@ -448,8 +599,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        // Strict guard: never silently fall back to another ASR or Translation engine.
+        val missingNames = buildList {
+            if (state.appSettings.asrEngine == AsrEngineId.WHISPER_SMALL_EN &&
+                !optionalModelManager.isDownloaded(OptionalEngineModelId.WHISPER_SMALL_EN)
+            ) {
+                add("Whisper small.en (${OptionalEngineModelId.WHISPER_SMALL_EN.sizeLabel})")
+            }
+            if (state.appSettings.translationMode == TranslationModeId.QWEN_HINGLISH &&
+                !optionalModelManager.isDownloaded(OptionalEngineModelId.QWEN_HINGLISH)
+            ) {
+                add("Qwen Hinglish (${OptionalEngineModelId.QWEN_HINGLISH.sizeLabel})")
+            }
+        }
+        if (missingNames.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    missingOptionalModePrompt = true,
+                    errorMessage = "Selected mode needs ${missingNames.joinToString(" and ")} downloaded first. Open Settings to download it, or switch back to default Fast / Normal Hindi."
+                )
+            }
+            return
+        }
+
         stopVoicePreview()
-        _uiState.update { it.copy(errorMessage = null, expandedSegmentIds = emptySet(), showInAppPlayer = false) }
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                infoMessage = null,
+                missingOptionalModePrompt = false,
+                expandedSegmentIds = emptySet(),
+                showInAppPlayer = false
+            )
+        }
 
         when (state.inputMode) {
             InputSourceMode.LOCAL_FILE -> {
@@ -528,7 +710,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissError() {
         DubbingSessionBus.clearError()
-        _uiState.update { it.copy(errorMessage = null) }
+        _uiState.update { it.copy(errorMessage = null, missingOptionalModePrompt = false) }
+    }
+
+    fun dismissInfo() {
+        _uiState.update { it.copy(infoMessage = null) }
     }
 
     fun setLimitsDialogVisible(visible: Boolean) {
@@ -541,6 +727,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         voicePreviewJob?.cancel()
         voicePreviewManager.stop()
         ttsDownloadJobs.values.forEach { it.cancel() }
+        optionalDownloadJobs.values.forEach { it.cancel() }
         translator.close()
     }
 

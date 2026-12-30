@@ -13,9 +13,9 @@ android {
         applicationId = "com.hindidub.app"
         minSdk = 26
         targetSdk = 35
-        // Existing v1.0.0 release in this repo used versionCode = 4; bump to 5 so 1.1.0 installs as an update over both v0.1.0 (1) and v1.0.0 (4).
-        versionCode = 8
-        versionName = "1.2.2"
+        // Existing v1.2.2 release used versionCode = 8; bump to 9 so 1.3.0 installs as an update over previous versions.
+        versionCode = 9
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

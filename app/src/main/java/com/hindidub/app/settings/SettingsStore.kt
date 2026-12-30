@@ -19,6 +19,8 @@ class SettingsStore(context: Context) {
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     private fun read(): AppSettings = AppSettings(
+        asrEngine = AsrEngineId.fromId(prefs.getString(KEY_ASR_ENGINE, AsrEngineId.TINYASR.id)),
+        translationMode = TranslationModeId.fromId(prefs.getString(KEY_TRANSLATION_MODE, TranslationModeId.MLKIT_HINDI.id)),
         selectedTtsModel = TtsModelId.fromId(prefs.getString(KEY_TTS_MODEL, TtsModelId.PIPER.id)),
         kokoroSpeakerId = prefs.getInt(KEY_KOKORO_SID, 33).let { if (it in 31..34) it else 33 },
         supertonicSpeakerId = prefs.getInt(KEY_SUPERTONIC_SID, 5).let { if (it in 0..9) it else 5 },
@@ -29,6 +31,16 @@ class SettingsStore(context: Context) {
     )
 
     fun refresh(): AppSettings = read().also { _settings.value = it }
+
+    fun setAsrEngine(engine: AsrEngineId) {
+        prefs.edit().putString(KEY_ASR_ENGINE, engine.id).apply()
+        _settings.value = _settings.value.copy(asrEngine = engine)
+    }
+
+    fun setTranslationMode(mode: TranslationModeId) {
+        prefs.edit().putString(KEY_TRANSLATION_MODE, mode.id).apply()
+        _settings.value = _settings.value.copy(translationMode = mode)
+    }
 
     fun setTtsModel(model: TtsModelId) {
         prefs.edit().putString(KEY_TTS_MODEL, model.id).apply()
@@ -67,6 +79,8 @@ class SettingsStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "hindidub_settings"
+        private const val KEY_ASR_ENGINE = "asr_engine"
+        private const val KEY_TRANSLATION_MODE = "translation_mode"
         private const val KEY_TTS_MODEL = "tts_model"
         private const val KEY_KOKORO_SID = "kokoro_sid"
         private const val KEY_SUPERTONIC_SID = "supertonic_sid"

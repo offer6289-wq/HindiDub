@@ -23,12 +23,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,8 +64,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hindidub.app.asr.TimecodeFormatter
+import com.hindidub.app.model.OptionalEngineModelId
+import com.hindidub.app.model.OptionalModelStatus
+import com.hindidub.app.settings.AsrEngineId
 import com.hindidub.app.settings.AudioOutputFormat
 import com.hindidub.app.settings.OutputMode
+import com.hindidub.app.settings.TranslationModeId
 import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.settings.TtsSpeakers
 import com.hindidub.app.tts.TtsModelCatalog
@@ -85,6 +92,12 @@ import com.hindidub.app.ui.theme.TextSecondary
 fun SettingsScreen(
     state: MainUiState,
     onBack: () -> Unit,
+    onSelectAsrEngine: (AsrEngineId) -> Unit,
+    onSelectTranslationMode: (TranslationModeId) -> Unit,
+    onDownloadOptionalModel: (OptionalEngineModelId) -> Unit,
+    onPauseOptionalModel: (OptionalEngineModelId) -> Unit,
+    onDeleteOptionalModel: (OptionalEngineModelId) -> Unit,
+    onDismissInfo: () -> Unit,
     onSelectTtsModel: (TtsModelId) -> Unit,
     onDownloadModel: (TtsModelId) -> Unit,
     onDownloadAllModels: () -> Unit,
@@ -131,6 +144,138 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            state.infoMessage?.let { msg ->
+                item(key = "settings_info") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = AccentTealSoft),
+                        border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AccentTeal, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(msg, color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            IconButton(onClick = onDismissInfo, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 0) Choose-able ASR & Translation Mode (v1.3.0)
+            item {
+                SectionHeader(icon = Icons.Rounded.Tune, title = "Sunne aur translate karne ka mode")
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Active: ${settings.modeSummaryShort()}",
+                                color = AccentTeal,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "4 mixes possible",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+
+                        // Choice A — Kaun sunega (ASR)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Kaun sunega (Speech-to-Text)",
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        DefaultModeOptionCard(
+                            title = "Fast — TinyASR",
+                            badge = "Default",
+                            description = "Small download, fast, works for English, Hindi & other languages.",
+                            sizeLabel = "Built-in setup",
+                            isSelected = settings.asrEngine == AsrEngineId.TINYASR,
+                            enabled = !state.isBusy,
+                            onSelect = { onSelectAsrEngine(AsrEngineId.TINYASR) }
+                        )
+                        OptionalModeOptionCard(
+                            modelId = OptionalEngineModelId.WHISPER_SMALL_EN,
+                            title = "Quality English — Whisper small.en",
+                            badge = "English only",
+                            description = "Much more accurate English transcription with timestamps. Slower & larger.",
+                            isSelected = settings.asrEngine == AsrEngineId.WHISPER_SMALL_EN,
+                            status = state.optionalModelStatuses[OptionalEngineModelId.WHISPER_SMALL_EN]
+                                ?: OptionalModelStatus.NotDownloaded,
+                            enabled = !state.isBusy,
+                            onSelect = { onSelectAsrEngine(AsrEngineId.WHISPER_SMALL_EN) },
+                            onDownload = { onDownloadOptionalModel(OptionalEngineModelId.WHISPER_SMALL_EN) },
+                            onPause = { onPauseOptionalModel(OptionalEngineModelId.WHISPER_SMALL_EN) },
+                            onDelete = { onDeleteOptionalModel(OptionalEngineModelId.WHISPER_SMALL_EN) }
+                        )
+
+                        Spacer(Modifier.height(2.dp))
+
+                        // Choice B — Kaise translate hoga
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Translate, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Kaise translate hoga (Style)",
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        DefaultModeOptionCard(
+                            title = "Normal Hindi — ML Kit",
+                            badge = "Default",
+                            description = "Fast on-device translation in formal / shuddh Hindi.",
+                            sizeLabel = "Built-in setup",
+                            isSelected = settings.translationMode == TranslationModeId.MLKIT_HINDI,
+                            enabled = !state.isBusy,
+                            onSelect = { onSelectTranslationMode(TranslationModeId.MLKIT_HINDI) }
+                        )
+                        OptionalModeOptionCard(
+                            modelId = OptionalEngineModelId.QWEN_HINGLISH,
+                            title = "Hinglish (roz-marra wali Hindi)",
+                            badge = "Qwen2.5-1.5B",
+                            description = "Everyday spoken Hinglish in Devanagari (keeps game, level, boss words). Slower.",
+                            isSelected = settings.translationMode == TranslationModeId.QWEN_HINGLISH,
+                            status = state.optionalModelStatuses[OptionalEngineModelId.QWEN_HINGLISH]
+                                ?: OptionalModelStatus.NotDownloaded,
+                            enabled = !state.isBusy,
+                            onSelect = { onSelectTranslationMode(TranslationModeId.QWEN_HINGLISH) },
+                            onDownload = { onDownloadOptionalModel(OptionalEngineModelId.QWEN_HINGLISH) },
+                            onPause = { onPauseOptionalModel(OptionalEngineModelId.QWEN_HINGLISH) },
+                            onDelete = { onDeleteOptionalModel(OptionalEngineModelId.QWEN_HINGLISH) }
+                        )
+                    }
+                }
+            }
+
             // 1) Neural TTS Model Manager
             item {
                 Row(
@@ -254,7 +399,7 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = "Switching TTS models skips speech recognition & translation.",
+                                text = "Cache tracks ASR & translation mode. Switching only TTS or translation reuses earlier steps.",
                                 color = TextSecondary,
                                 fontSize = 12.sp
                             )
@@ -310,7 +455,17 @@ fun SettingsScreen(
                             fontSize = 11.sp
                         )
                         Text(
-                            text = "• Runtime: sherpa-onnx v2.0.4 (Apache-2.0) + piper-phonemize v1.6.1 (GPL-3.0) + TinyASR (Apache-2.0) + NewPipeExtractor (GPL-3.0).",
+                            text = "• Whisper mode: whisper.cpp v1.9.6 (MIT License) + OpenAI Whisper small.en (MIT License).",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "• Hinglish mode: llama.cpp v1.2.0 (MIT License) + Qwen2.5-1.5B-Instruct (Apache License 2.0).",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "• Core runtime: sherpa-onnx v2.0.4 (Apache-2.0) + piper-phonemize v1.6.1 (GPL-3.0) + TinyASR (Apache-2.0) + NewPipeExtractor (GPL-3.0).",
                             color = TextSecondary,
                             fontSize = 11.sp
                         )
@@ -886,6 +1041,282 @@ private fun SaveFolderCard(
                         border = BorderStroke(1.dp, BorderSubtle)
                     ) {
                         Text("Reset", color = TextSecondary, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DefaultModeOptionCard(
+    title: String,
+    badge: String,
+    description: String,
+    sizeLabel: String,
+    isSelected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit
+) {
+    Surface(
+        color = if (isSelected) AccentTealSoft else SurfaceElevated,
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) AccentTeal else BorderSubtle),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onSelect)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            RadioButton(
+                selected = isSelected,
+                onClick = if (enabled) onSelect else null,
+                colors = RadioButtonDefaults.colors(selectedColor = AccentTeal, unselectedColor = TextSecondary),
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(6.dp))
+                    Surface(color = SurfaceDark, shape = RoundedCornerShape(6.dp)) {
+                        Text(
+                            text = sizeLabel,
+                            color = AccentTeal,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Text(badge, color = AccentTeal, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(2.dp))
+                Text(description, color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionalModeOptionCard(
+    modelId: OptionalEngineModelId,
+    title: String,
+    badge: String,
+    description: String,
+    isSelected: Boolean,
+    status: OptionalModelStatus,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isDownloaded = status is OptionalModelStatus.Downloaded
+    val borderColor = when {
+        isSelected -> AccentSaffron
+        isDownloaded -> AccentTeal.copy(alpha = 0.45f)
+        else -> BorderSubtle
+    }
+    val bgColor = if (isSelected) AccentSaffron.copy(alpha = 0.1f) else SurfaceElevated
+
+    Surface(
+        color = bgColor,
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onSelect)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                RadioButton(
+                    selected = isSelected,
+                    onClick = if (enabled) onSelect else null,
+                    colors = RadioButtonDefaults.colors(selectedColor = AccentSaffron, unselectedColor = TextSecondary),
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(6.dp))
+                        Surface(color = SurfaceDark, shape = RoundedCornerShape(6.dp)) {
+                            Text(
+                                text = modelId.sizeLabel,
+                                color = AccentSaffron,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(badge, color = AccentSaffron, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = when (status) {
+                                is OptionalModelStatus.Downloaded -> "• Downloaded"
+                                is OptionalModelStatus.Downloading -> "• Downloading ${(status.progress * 100f).toInt()}%"
+                                is OptionalModelStatus.Paused -> "• Paused (${(status.progress * 100f).toInt()}%)"
+                                is OptionalModelStatus.Verifying -> "• Verifying..."
+                                is OptionalModelStatus.Error -> "• Needs retry"
+                                is OptionalModelStatus.NotDownloaded -> "• Not downloaded"
+                            },
+                            color = when (status) {
+                                is OptionalModelStatus.Downloaded -> AccentTeal
+                                is OptionalModelStatus.Error -> ErrorRed
+                                else -> TextSecondary
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(description, color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text(modelId.licenseSummary, color = TextSecondary.copy(alpha = 0.78f), fontSize = 9.sp)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            when (status) {
+                is OptionalModelStatus.NotDownloaded -> {
+                    Button(
+                        onClick = onDownload,
+                        enabled = enabled,
+                        shape = RoundedCornerShape(9.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SurfaceDark,
+                            contentColor = AccentSaffron
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().height(36.dp)
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Download (${modelId.sizeLabel})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                is OptionalModelStatus.Downloading -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${TimecodeFormatter.formatFileSize(status.downloadedBytes)} / ${TimecodeFormatter.formatFileSize(status.totalBytes)} (${(status.progress * 100f).toInt()}%)",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        TextButton(onClick = onPause, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                            Icon(Icons.Rounded.Pause, contentDescription = "Pause", tint = AccentSaffron, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Pause", color = AccentSaffron, fontSize = 12.sp)
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { status.progress },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        color = AccentSaffron,
+                        trackColor = SurfaceDark,
+                        strokeCap = StrokeCap.Round
+                    )
+                }
+
+                is OptionalModelStatus.Paused -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${TimecodeFormatter.formatFileSize(status.downloadedBytes)} / ${TimecodeFormatter.formatFileSize(status.totalBytes)} paused",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Row {
+                            TextButton(onClick = onDownload, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume", tint = AccentSaffron, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(2.dp))
+                                Text("Resume", color = AccentSaffron, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete partial", tint = ErrorRed, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { status.progress },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        color = AccentTeal.copy(alpha = 0.6f),
+                        trackColor = SurfaceDark,
+                        strokeCap = StrokeCap.Round
+                    )
+                }
+
+                is OptionalModelStatus.Verifying -> {
+                    Text(status.label, color = AccentSaffron, fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        color = AccentSaffron,
+                        trackColor = SurfaceDark
+                    )
+                }
+
+                is OptionalModelStatus.Downloaded -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AccentTeal, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Ready • ${TimecodeFormatter.formatFileSize(status.diskBytes)} (SHA-256 verified)",
+                                color = AccentTeal,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        IconButton(onClick = onDelete, enabled = enabled, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete model", tint = ErrorRed, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+
+                is OptionalModelStatus.Error -> {
+                    Text(status.message, color = ErrorRed, fontSize = 11.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onDownload,
+                            shape = RoundedCornerShape(9.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentSaffron, contentColor = Color(0xFF1A1004)),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (status.downloadedBytes > 0L) "Resume / Retry" else "Retry Download", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (status.downloadedBytes > 0L) {
+                            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Clear partial", tint = ErrorRed, modifier = Modifier.size(16.dp))
+                            }
+                        }
                     }
                 }
             }

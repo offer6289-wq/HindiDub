@@ -62,4 +62,20 @@ class PipelinePlanTest {
         assertTrue(steps.first().label.contains("Supertonic"))
         assertTrue(steps.any { it.id == PipelinePlan.STEP_SAVE && it.label.contains("MyDubs") })
     }
+
+    @Test
+    fun buildSteps_usesCustomAsrAndTranslationEngineLabels() {
+        val steps = PipelinePlan.buildSteps(
+            needsTtsModelDownload = false,
+            isYouTube = false,
+            isAudioOnly = true,
+            audioFormatLabel = "M4A",
+            modelShortName = "Piper",
+            saveFolderLabel = "Music/HindiDub",
+            asrStepLabel = "Whisper text nikal raha hai…",
+            translateStepLabel = "Hinglish me translate ho raha hai (Qwen)…"
+        )
+        assertEquals("Whisper text nikal raha hai…", steps.first { it.id == PipelinePlan.STEP_LISTEN_ASR }.label)
+        assertEquals("Hinglish me translate ho raha hai (Qwen)…", steps.first { it.id == PipelinePlan.STEP_TRANSLATE }.label)
+    }
 }

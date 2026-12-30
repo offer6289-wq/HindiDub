@@ -10,6 +10,8 @@
 /app/libs/*.aar
 /third_party/
 /app/src/main/jniLibs/arm64-v8a/libtinyasr.a
+/app/src/main/jniLibs/arm64-v8a/libwhisper_jni.so
+/app/src/main/jniLibs/arm64-v8a/libllama_jni.so
 *.apk
 *.aab
 *.keystore

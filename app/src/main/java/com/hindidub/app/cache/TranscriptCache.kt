@@ -5,6 +5,8 @@ import android.util.Log
 import com.hindidub.app.model.SourceLanguage
 import com.hindidub.app.model.TranscriptSegment
 import com.hindidub.app.model.TranscriptWord
+import com.hindidub.app.settings.AsrEngineId
+import com.hindidub.app.settings.TranslationModeId
 import java.io.File
 import java.security.MessageDigest
 
@@ -20,6 +22,46 @@ data class CachedTranscriptEntry(
     val segments: List<TranscriptSegment>,
     val createdAtMs: Long
 )
+
+/**
+ * Pure Kotlin cache key builder so mode isolation is unit-testable on the JVM.
+ */
+object TranscriptCacheKeys {
+    fun forYouTube(
+        normalizedWatchUrl: String,
+        sourceLanguage: SourceLanguage,
+        asrEngine: AsrEngineId = AsrEngineId.TINYASR,
+        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
+    ): String = sha256("yt|$normalizedWatchUrl|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}")
+
+    fun forLocalFile(
+        displayName: String,
+        sizeBytes: Long?,
+        durationMs: Long,
+        sourceLanguage: SourceLanguage,
+        asrEngine: AsrEngineId = AsrEngineId.TINYASR,
+        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
+    ): String = sha256("file|$displayName|${sizeBytes ?: -1L}|$durationMs|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}")
+
+    fun asrOnlyForYouTube(
+        normalizedWatchUrl: String,
+        sourceLanguage: SourceLanguage,
+        asrEngine: AsrEngineId = AsrEngineId.TINYASR
+    ): String = sha256("asr_yt|$normalizedWatchUrl|${sourceLanguage.code}|${asrEngine.id}")
+
+    fun asrOnlyForLocalFile(
+        displayName: String,
+        sizeBytes: Long?,
+        durationMs: Long,
+        sourceLanguage: SourceLanguage,
+        asrEngine: AsrEngineId = AsrEngineId.TINYASR
+    ): String = sha256("asr_file|$displayName|${sizeBytes ?: -1L}|$durationMs|${sourceLanguage.code}|${asrEngine.id}")
+
+    private fun sha256(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+}
 
 /**
  * Pure Kotlin JSON codec for [CachedTranscriptEntry] so it can be unit-tested on JVM without org.json.
@@ -259,23 +301,45 @@ object TranscriptCacheCodec {
 }
 
 /**
- * Disk cache for transcribed + translated segments so switching TTS models
- * (e.g., Piper -> Kokoro -> Supertonic) skips ASR and translation completely.
+ * Disk cache for transcribed (ASR-only) and translated (ASR + Translation mode) segments.
+ * - Switching only TTS model hits the full cache (skips ASR + translation).
+ * - Switching only translation mode hits the ASR-only cache (skips ASR, re-runs translation only).
+ * - Switching ASR engine re-runs both ASR and translation cleanly.
  */
 class TranscriptCache(private val context: Context) {
 
     private val cacheDir: File
         get() = File(context.applicationContext.filesDir, "transcript_cache").apply { mkdirs() }
 
-    fun keyForYouTube(normalizedWatchUrl: String, sourceLanguage: SourceLanguage): String =
-        sha256("yt|$normalizedWatchUrl|${sourceLanguage.code}")
+    fun keyForYouTube(
+        normalizedWatchUrl: String,
+        sourceLanguage: SourceLanguage,
+        asrEngine: AsrEngineId = AsrEngineId.TINYASR,
+        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
+    ): String = TranscriptCacheKeys.forYouTube(normalizedWatchUrl, sourceLanguage, asrEngine, translationMode)
 
     fun keyForLocalFile(
         displayName: String,
         sizeBytes: Long?,
         durationMs: Long,
-        sourceLanguage: SourceLanguage
-    ): String = sha256("file|$displayName|${sizeBytes ?: -1L}|$durationMs|${sourceLanguage.code}")
+        sourceLanguage: SourceLanguage,
+        asrEngine: AsrEngineId = AsrEngineId.TINYASR,
+        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
+    ): String = TranscriptCacheKeys.forLocalFile(displayName, sizeBytes, durationMs, sourceLanguage, asrEngine, translationMode)
+
+    fun asrKeyForYouTube(
+        normalizedWatchUrl: String,
+        sourceLanguage: SourceLanguage,
+        asrEngine: AsrEngineId = AsrEngineId.TINYASR
+    ): String = TranscriptCacheKeys.asrOnlyForYouTube(normalizedWatchUrl, sourceLanguage, asrEngine)
+
+    fun asrKeyForLocalFile(
+        displayName: String,
+        sizeBytes: Long?,
+        durationMs: Long,
+        sourceLanguage: SourceLanguage,
+        asrEngine: AsrEngineId = AsrEngineId.TINYASR
+    ): String = TranscriptCacheKeys.asrOnlyForLocalFile(displayName, sizeBytes, durationMs, sourceLanguage, asrEngine)
 
     fun get(key: String): CachedTranscriptEntry? {
         val file = File(cacheDir, "$key.json")
@@ -311,11 +375,6 @@ class TranscriptCache(private val context: Context) {
 
     fun clearAll() {
         cacheDir.listFiles()?.forEach { it.delete() }
-    }
-
-    private fun sha256(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }.take(32)
     }
 
     companion object {

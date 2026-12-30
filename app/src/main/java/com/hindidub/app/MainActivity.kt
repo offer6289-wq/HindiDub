@@ -58,6 +58,12 @@ class MainActivity : ComponentActivity() {
                     SettingsScreen(
                         state = state,
                         onBack = viewModel::closeSettings,
+                        onSelectAsrEngine = viewModel::selectAsrEngine,
+                        onSelectTranslationMode = viewModel::selectTranslationMode,
+                        onDownloadOptionalModel = { id -> viewModel.downloadOptionalModel(id, autoSelectOnComplete = true) },
+                        onPauseOptionalModel = viewModel::pauseOptionalDownload,
+                        onDeleteOptionalModel = viewModel::deleteOptionalModel,
+                        onDismissInfo = viewModel::dismissInfo,
                         onSelectTtsModel = viewModel::selectTtsModel,
                         onDownloadModel = viewModel::downloadTtsModel,
                         onDownloadAllModels = viewModel::downloadAllTtsModels,
@@ -102,6 +108,7 @@ class MainActivity : ComponentActivity() {
                         onShareSavedResult = viewModel::shareSavedResult,
                         onToggleSegment = viewModel::toggleSegmentExpanded,
                         onDismissError = viewModel::dismissError,
+                        onDismissInfo = viewModel::dismissInfo,
                         onShowLimitsDialog = viewModel::setLimitsDialogVisible
                     )
                 }

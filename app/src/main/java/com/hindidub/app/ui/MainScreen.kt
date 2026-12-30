@@ -128,6 +128,7 @@ fun MainScreen(
     onShareSavedResult: (SavedDubResult) -> Unit,
     onToggleSegment: (Int) -> Unit,
     onDismissError: () -> Unit,
+    onDismissInfo: () -> Unit,
     onShowLimitsDialog: (Boolean) -> Unit
 ) {
     Scaffold(
@@ -142,13 +143,15 @@ fun MainScreen(
         ) {
             item(key = "header") {
                 AppHeader(
-                    asrReady = state.isAsrModelsReady,
+                    asrReady = state.isAsrModelsReady || (state.appSettings.asrEngine == com.hindidub.app.settings.AsrEngineId.WHISPER_SMALL_EN && state.isSelectedAsrDownloaded),
                     onSettingsClick = onOpenSettings,
                     onInfoClick = { onShowLimitsDialog(true) }
                 )
             }
 
-            if (state.modelSetupState !is ModelSetupState.Ready || !state.isAsrModelsReady) {
+            if (state.appSettings.asrEngine == com.hindidub.app.settings.AsrEngineId.TINYASR &&
+                (state.modelSetupState !is ModelSetupState.Ready || !state.isAsrModelsReady)
+            ) {
                 item(key = "model_setup") {
                     ModelSetupCard(
                         setupState = state.modelSetupState,
@@ -158,9 +161,37 @@ fun MainScreen(
                 }
             }
 
+            state.infoMessage?.let { msg ->
+                item(key = "info") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = AccentTealSoft),
+                        border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AccentTeal, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(text = msg, color = TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            IconButton(onClick = onDismissInfo, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
             state.errorMessage?.let { msg ->
                 item(key = "error") {
-                    ErrorBanner(message = msg, onDismiss = onDismissError)
+                    ErrorBanner(
+                        message = msg,
+                        showSettingsAction = state.missingOptionalModePrompt,
+                        onOpenSettings = onOpenSettings,
+                        onDismiss = onDismissError
+                    )
                 }
             }
 
@@ -189,12 +220,13 @@ fun MainScreen(
             item(key = "language") {
                 LanguageSelectorCard(
                     selected = state.selectedLanguage,
+                    whisperSelected = state.appSettings.asrEngine == com.hindidub.app.settings.AsrEngineId.WHISPER_SMALL_EN,
                     enabled = !state.isBusy,
                     onSelect = onSelectLanguage
                 )
             }
 
-            // Compact current-settings summary (Model • Output • Save Folder)
+            // Compact current-settings summary (Mode • Voice • Output • Save Folder)
             item(key = "settings_summary") {
                 ActiveSettingsSummaryCard(
                     state = state,
@@ -206,6 +238,7 @@ fun MainScreen(
             item(key = "action") {
                 PrimaryActionSection(
                     state = state,
+                    onOpenSettings = onOpenSettings,
                     onStart = onStartDubbing,
                     onCancel = onCancelDubbing
                 )
@@ -318,7 +351,7 @@ private fun AppHeader(
                     Spacer(Modifier.width(8.dp))
                     Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
                         Text(
-                            text = "v1.2.2",
+                            text = "v1.3.0",
                             color = AccentTeal,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -374,9 +407,10 @@ private fun ActiveSettingsSummaryCard(
     onClick: () -> Unit
 ) {
     val s = state.appSettings
+    val missingOptional = state.hasMissingSelectedOptionalModel
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = BorderStroke(1.dp, BorderSubtle),
+        border = BorderStroke(1.dp, if (missingOptional) AccentSaffron.copy(alpha = 0.7f) else BorderSubtle),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -391,6 +425,14 @@ private fun ActiveSettingsSummaryCard(
             Icon(Icons.Rounded.Tune, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Mode: ${s.modeSummaryShort()}",
+                    color = if (missingOptional) AccentSaffron else AccentTeal,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 val modelStatusText = if (state.isSelectedTtsDownloaded) {
                     "${s.selectedTtsModel.shortName} (Ready)"
                 } else {
@@ -411,6 +453,14 @@ private fun ActiveSettingsSummaryCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (missingOptional) {
+                    Text(
+                        text = "Model download needed before dubbing — tap Change.",
+                        color = AccentSaffron,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
             Text("Change", color = AccentSaffron, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
@@ -868,22 +918,37 @@ private fun ModelDownloadRow(item: ModelDownloadItem) {
 }
 
 @Composable
-private fun ErrorBanner(message: String, onDismiss: () -> Unit) {
+private fun ErrorBanner(
+    message: String,
+    showSettingsAction: Boolean = false,
+    onOpenSettings: () -> Unit = {},
+    onDismiss: () -> Unit
+) {
     Card(
         colors = CardDefaults.cardColors(containerColor = ErrorBg),
         border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.4f)),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
-            Text(text = message, color = TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(16.dp))
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(text = message, color = TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (showSettingsAction) {
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = onOpenSettings,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Download in Settings", color = AccentSaffron, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                }
             }
         }
     }
@@ -892,6 +957,7 @@ private fun ErrorBanner(message: String, onDismiss: () -> Unit) {
 @Composable
 private fun LanguageSelectorCard(
     selected: SourceLanguage,
+    whisperSelected: Boolean = false,
     enabled: Boolean,
     onSelect: (SourceLanguage) -> Unit
 ) {
@@ -908,6 +974,14 @@ private fun LanguageSelectorCard(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             )
+            if (whisperSelected && selected != SourceLanguage.ENGLISH) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Whisper small.en supports English videos only. Switch to Fast (TinyASR) in Settings for ${selected.displayName}.",
+                    color = AccentSaffron,
+                    fontSize = 11.sp
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -944,6 +1018,7 @@ private fun LanguageSelectorCard(
 @Composable
 private fun PrimaryActionSection(
     state: MainUiState,
+    onOpenSettings: () -> Unit = {},
     onStart: () -> Unit,
     onCancel: () -> Unit
 ) {
@@ -979,7 +1054,16 @@ private fun PrimaryActionSection(
             }
         }
 
-        if (!state.isBusy && !state.isSelectedTtsDownloaded) {
+        if (!state.isBusy && state.hasMissingSelectedOptionalModel) {
+            Text(
+                text = "Selected mode model is not downloaded yet — tap to download in Settings.",
+                color = AccentSaffron,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .clickable(onClick = onOpenSettings)
+            )
+        } else if (!state.isBusy && !state.isSelectedTtsDownloaded) {
             Text(
                 text = "Note: ${state.appSettings.selectedTtsModel.displayName} (${state.appSettings.selectedTtsModel.approxSizeLabel}) will download automatically on start.",
                 color = AccentSaffron,
@@ -1306,9 +1390,11 @@ private fun HonestLimitsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        title = { Text("About HindiDub v1.2.2", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("About HindiDub v1.3.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("• ASR modes: Fast TinyASR (default, Apache-2.0) or Quality English Whisper small.en (190 MB, whisper.cpp MIT + Whisper MIT).", color = TextSecondary, fontSize = 13.sp)
+                Text("• Translation modes: Normal Hindi ML Kit (default) or Hinglish Qwen2.5-1.5B-Instruct (1.04 GB, llama.cpp MIT + Qwen2.5 Apache-2.0).", color = TextSecondary, fontSize = 13.sp)
                 Text("• Neural Hindi voices run offline via sherpa-onnx v2.0.4: Piper Rohan (fast, 64 MB), Kokoro-82M (natural, 334 MB), Supertonic 3 int8 (balanced, 123 MB).", color = TextSecondary, fontSize = 13.sp)
                 Text("• Generated Hindi audio is machine-generated synthetic speech.", color = AccentSaffron, fontSize = 13.sp)
                 Text("• YouTube extraction can break when YouTube changes things; local gallery video dubbing always works.", color = TextSecondary, fontSize = 13.sp)

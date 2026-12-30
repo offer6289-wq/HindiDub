@@ -1,5 +1,70 @@
 package com.hindidub.app.settings
 
+enum class AsrEngineId(
+    val id: String,
+    val displayName: String,
+    val shortName: String,
+    val description: String,
+    val approxSizeLabel: String,
+    val requiresDownload: Boolean,
+    val englishOnly: Boolean
+) {
+    TINYASR(
+        id = "tinyasr",
+        displayName = "Fast (TinyASR)",
+        shortName = "TinyASR",
+        description = "Small & fast. Works for English, Hindi & other languages.",
+        approxSizeLabel = "Included (~31 MB pack)",
+        requiresDownload = false,
+        englishOnly = false
+    ),
+    WHISPER_SMALL_EN(
+        id = "whisper_small_en",
+        displayName = "Quality English (Whisper small.en)",
+        shortName = "Whisper",
+        description = "Much sharper English transcription. English videos only; slower.",
+        approxSizeLabel = "190 MB",
+        requiresDownload = true,
+        englishOnly = true
+    );
+
+    companion object {
+        fun fromId(id: String?): AsrEngineId =
+            entries.firstOrNull { it.id == id } ?: TINYASR
+    }
+}
+
+enum class TranslationModeId(
+    val id: String,
+    val displayName: String,
+    val shortName: String,
+    val description: String,
+    val approxSizeLabel: String,
+    val requiresDownload: Boolean
+) {
+    MLKIT_HINDI(
+        id = "mlkit_hi",
+        displayName = "Normal Hindi (ML Kit)",
+        shortName = "Normal Hindi",
+        description = "Fast, offline, formal/shuddh Hindi translation.",
+        approxSizeLabel = "Included (~30 MB pack)",
+        requiresDownload = false
+    ),
+    QWEN_HINGLISH(
+        id = "qwen_hinglish",
+        displayName = "Hinglish (roz-marra wali Hindi)",
+        shortName = "Hinglish",
+        description = "Qwen2.5-1.5B everyday spoken Hindi in Devanagari (keeps common English words).",
+        approxSizeLabel = "1.04 GB",
+        requiresDownload = true
+    );
+
+    companion object {
+        fun fromId(id: String?): TranslationModeId =
+            entries.firstOrNull { it.id == id } ?: MLKIT_HINDI
+    }
+}
+
 enum class TtsModelId(
     val id: String,
     val displayName: String,
@@ -130,6 +195,8 @@ object TtsSpeakers {
 }
 
 data class AppSettings(
+    val asrEngine: AsrEngineId = AsrEngineId.TINYASR,
+    val translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI,
     val selectedTtsModel: TtsModelId = TtsModelId.PIPER,
     val kokoroSpeakerId: Int = 33, // hm_omega (Hindi Male)
     val supertonicSpeakerId: Int = 5, // M1 (Male)
@@ -138,6 +205,8 @@ data class AppSettings(
     val saveFolderUri: String? = null,
     val saveFolderLabel: String? = null
 ) {
+    fun modeSummaryShort(): String = "${asrEngine.shortName} + ${translationMode.shortName}"
+
     fun activeSpeakerId(): Int = when (selectedTtsModel) {
         TtsModelId.PIPER -> 0
         TtsModelId.KOKORO -> kokoroSpeakerId

@@ -141,7 +141,9 @@ object PipelinePlan {
         isAudioOnly: Boolean,
         audioFormatLabel: String,
         modelShortName: String,
-        saveFolderLabel: String
+        saveFolderLabel: String,
+        asrStepLabel: String = "Listening / extracting text (TinyASR)",
+        translateStepLabel: String = "Translating to Hindi"
     ): List<PipelineStepItem> = buildList {
         if (needsTtsModelDownload) {
             add(PipelineStepItem(STEP_DOWNLOAD_TTS, "Downloading $modelShortName model"))
@@ -151,8 +153,8 @@ object PipelinePlan {
             add(PipelineStepItem(STEP_DOWNLOAD_INPUT, "Downloading $what"))
         }
         add(PipelineStepItem(STEP_EXTRACT_AUDIO, "Extracting audio"))
-        add(PipelineStepItem(STEP_LISTEN_ASR, "Listening / extracting text (TinyASR)"))
-        add(PipelineStepItem(STEP_TRANSLATE, "Translating to Hindi"))
+        add(PipelineStepItem(STEP_LISTEN_ASR, asrStepLabel))
+        add(PipelineStepItem(STEP_TRANSLATE, translateStepLabel))
         add(PipelineStepItem(STEP_SYNTHESIZE, "$modelShortName creating Hindi voice"))
         if (isAudioOnly) {
             add(PipelineStepItem(STEP_BUILD_OUTPUT, "Building dubbed audio ($audioFormatLabel)"))

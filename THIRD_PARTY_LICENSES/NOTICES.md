@@ -15,3 +15,11 @@ HindiDub uses the following open-source libraries and models (downloaded on-devi
 7. **NewPipeExtractor v0.26.5** (`TeamNewPipe/NewPipeExtractor`) — GPL-3.0-or-later
 8. **Google ML Kit Translate** — Google ML Kit Terms of Service (free on-device inference)
 9. **Apache Commons Compress** — Apache License 2.0
+10. **whisper.cpp v1.9.6** (`ggml-org/whisper.cpp`) — MIT License
+    - Built as isolated `libwhisper_jni.so` (static `ggml`, hidden visibility, 16 KB page aligned).
+11. **OpenAI Whisper `small.en` (`ggml-small.en-q5_1.bin`, 190,098,681 bytes)** — MIT License
+    - Downloaded on demand inside the app (not bundled in the APK), SHA-256 verified.
+12. **llama.cpp v1.2.0** (`ggml-org/llama.cpp`) — MIT License
+    - Built as isolated `libllama_jni.so` (static `ggml`, hidden visibility, 16 KB page aligned).
+13. **Qwen2.5-1.5B-Instruct (`qwen2.5-1.5b-instruct-q4_k_m.gguf`, 1,117,320,736 bytes)** — Apache License 2.0
+    - Downloaded on demand inside the app (not bundled in the APK), SHA-256 verified.

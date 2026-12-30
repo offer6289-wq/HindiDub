@@ -17,9 +17,11 @@ import androidx.core.app.NotificationCompat
 import com.hindidub.app.MainActivity
 import com.hindidub.app.asr.ModelManager
 import com.hindidub.app.asr.TinyAsrTranscriber
+import com.hindidub.app.asr.WhisperTranscriber
 import com.hindidub.app.cache.TranscriptCache
 import com.hindidub.app.dub.DubbingPipeline
 import com.hindidub.app.dub.PipelineCallbacks
+import com.hindidub.app.model.OptionalEngineModelManager
 import com.hindidub.app.model.PipelineStage
 import com.hindidub.app.model.PipelineStepItem
 import com.hindidub.app.model.SavedDubResult
@@ -28,6 +30,7 @@ import com.hindidub.app.model.StepState
 import com.hindidub.app.model.TranscriptSegment
 import com.hindidub.app.settings.SettingsStore
 import com.hindidub.app.translate.HindiTranslator
+import com.hindidub.app.translate.QwenHinglishTranslator
 import com.hindidub.app.tts.SherpaHindiTtsEngine
 import com.hindidub.app.tts.TtsModelManager
 import kotlinx.coroutines.CancellationException
@@ -39,8 +42,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Foreground service executing v1.1.0 HindiDub jobs (local or YouTube, Audio-Only or MP4 Video)
- * reliably for 1-3 hour inputs with progress notification, Cancel button, WakeLock, and cleanup.
+ * Foreground service executing HindiDub jobs (local or YouTube, TinyASR or Whisper,
+ * ML Kit or Qwen Hinglish, Audio-Only or MP4 Video) reliably for 1-3 hour inputs.
  */
 class DubbingForegroundService : Service() {
 
@@ -50,8 +53,11 @@ class DubbingForegroundService : Service() {
 
     private lateinit var settingsStore: SettingsStore
     private lateinit var modelManager: ModelManager
+    private lateinit var optionalModelManager: OptionalEngineModelManager
     private lateinit var transcriber: TinyAsrTranscriber
+    private lateinit var whisperTranscriber: WhisperTranscriber
     private lateinit var translator: HindiTranslator
+    private lateinit var qwenTranslator: QwenHinglishTranslator
     private lateinit var ttsModelManager: TtsModelManager
     private lateinit var ttsEngine: SherpaHindiTtsEngine
     private lateinit var transcriptCache: TranscriptCache
@@ -117,15 +123,21 @@ class DubbingForegroundService : Service() {
 
         settingsStore = SettingsStore(applicationContext)
         modelManager = ModelManager(applicationContext)
+        optionalModelManager = OptionalEngineModelManager(applicationContext)
         transcriber = TinyAsrTranscriber(applicationContext, modelManager)
+        whisperTranscriber = WhisperTranscriber(applicationContext, optionalModelManager)
         translator = HindiTranslator()
+        qwenTranslator = QwenHinglishTranslator(optionalModelManager, translator)
         ttsModelManager = TtsModelManager(applicationContext)
         ttsEngine = SherpaHindiTtsEngine(applicationContext, ttsModelManager)
         transcriptCache = TranscriptCache(applicationContext)
         pipeline = DubbingPipeline(
             context = applicationContext,
             transcriber = transcriber,
+            whisperTranscriber = whisperTranscriber,
             translator = translator,
+            qwenTranslator = qwenTranslator,
+            optionalModelManager = optionalModelManager,
             ttsModelManager = ttsModelManager,
             ttsEngine = ttsEngine,
             transcriptCache = transcriptCache
@@ -136,6 +148,8 @@ class DubbingForegroundService : Service() {
         when (intent?.action) {
             ACTION_CANCEL -> {
                 Log.i(TAG, "Cancel action received")
+                whisperTranscriber.requestCancel()
+                qwenTranslator.requestCancel()
                 activeJob?.cancel()
                 DubbingSessionBus.markCancelled()
                 stopSelfCleanly()
@@ -152,7 +166,7 @@ class DubbingForegroundService : Service() {
                 val settings = settingsStore.refresh()
 
                 startJob(
-                    title = "Dubbing $name (${settings.selectedTtsModel.shortName})",
+                    title = "Dubbing $name (${settings.modeSummaryShort()})",
                     initialStage = PipelineStage.DOWNLOADING
                 ) {
                     pipeline.dubLocalVideo(
@@ -174,7 +188,7 @@ class DubbingForegroundService : Service() {
                 val settings = settingsStore.refresh()
 
                 startJob(
-                    title = "Dubbing YouTube (${settings.selectedTtsModel.shortName})",
+                    title = "Dubbing YouTube (${settings.modeSummaryShort()})",
                     initialStage = PipelineStage.DOWNLOADING
                 ) {
                     pipeline.dubYouTubeVideo(
@@ -358,7 +372,9 @@ class DubbingForegroundService : Service() {
         releaseWakeLock()
         serviceScope.cancel()
         translator.close()
+        qwenTranslator.close()
         transcriber.close()
+        whisperTranscriber.close()
         DubbingPipeline.cleanupStaleTempDirs(applicationContext)
         super.onDestroy()
     }
