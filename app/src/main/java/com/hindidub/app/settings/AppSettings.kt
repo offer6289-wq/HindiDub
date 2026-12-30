@@ -219,12 +219,12 @@ enum class TranslationModeId(
     ONLINE_HINGLISH(
         rank = 6,
         id = "online_hinglish",
-        displayName = "Online Hinglish (Free API)",
-        shortName = "Online Hinglish",
-        qualityLabel = "Exact Hinglish",
+        displayName = "Online API Translation (Free Key)",
+        shortName = "Online API",
+        qualityLabel = "Everyday Hindi",
         speedLabel = "Fast (Internet)",
-        languageLabel = "All langs → Roman Hinglish",
-        description = "Groq or Gemini with your own free key (encrypted on phone). Auto-falls back offline on limit/no net.",
+        languageLabel = "Normal Hindi / Pure / Hinglish",
+        description = "Groq or Gemini with your own free key (encrypted on phone). Supports style picker & custom orders; auto-falls back offline.",
         approxSizeLabel = "0 MB",
         requiresDownload = false,
         isOnline = true,
@@ -409,6 +409,9 @@ data class AppSettings(
     val asrEngine: AsrEngineId = AsrEngineId.TINYASR,
     val translationMode: TranslationModeId = TranslationModeId.INDICTRANS2_200M,
     val onlineProvider: com.hindidub.app.translate.OnlineHinglishProvider = com.hindidub.app.translate.OnlineHinglishProvider.GROQ,
+    val onlineStyle: com.hindidub.app.translate.OnlineTranslationStyle = com.hindidub.app.translate.OnlineTranslationStyle.EVERYDAY_HINDI,
+    val defaultCustomStyleOrder: String = "",
+    val styleOrderHistory: List<String> = emptyList(),
     val selectedTtsModel: TtsModelId = TtsModelId.PIPER,
     val kokoroSpeakerId: Int = 33, // hm_omega (Hindi Male)
     val supertonicSpeakerId: Int = 5, // M1 (Male)
@@ -418,7 +421,7 @@ data class AppSettings(
     val saveFolderLabel: String? = null
 ) {
     fun modeSummaryShort(): String = if (translationMode.isOnline) {
-        "${asrEngine.shortName} + ${onlineProvider.displayName} Hinglish"
+        "${asrEngine.shortName} + ${onlineProvider.displayName} (${onlineStyle.shortName})"
     } else {
         "${asrEngine.shortName} + ${translationMode.shortName}"
     }

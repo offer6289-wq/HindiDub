@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -83,7 +86,9 @@ import com.hindidub.app.settings.OutputMode
 import com.hindidub.app.settings.TranslationModeId
 import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.settings.TtsSpeakers
+import com.hindidub.app.translate.OnlineHinglishProtocol
 import com.hindidub.app.translate.OnlineHinglishProvider
+import com.hindidub.app.translate.OnlineTranslationStyle
 import com.hindidub.app.tts.TtsModelCatalog
 import com.hindidub.app.tts.TtsModelStatus
 import com.hindidub.app.tts.VoicePreviewKey
@@ -107,6 +112,10 @@ fun SettingsScreen(
     onSelectAsrEngine: (AsrEngineId) -> Unit,
     onSelectTranslationMode: (TranslationModeId) -> Unit,
     onSelectOnlineProvider: (OnlineHinglishProvider) -> Unit = {},
+    onSelectOnlineStyle: (OnlineTranslationStyle) -> Unit = {},
+    onSaveDefaultStyleOrder: (String) -> Unit = {},
+    onClearStyleOrderHistory: () -> Unit = {},
+    onPreviewStyleOrder: (String) -> Unit = {},
     onSaveOnlineApiKey: (OnlineHinglishProvider, String) -> Unit = { _, _ -> },
     onClearOnlineApiKey: (OnlineHinglishProvider) -> Unit = {},
     onDownloadOptionalModel: (OptionalEngineModelId) -> Unit,
@@ -319,10 +328,20 @@ fun SettingsScreen(
                                         mode = mode,
                                         isSelected = settings.translationMode == mode,
                                         selectedProvider = settings.onlineProvider,
+                                        selectedStyle = settings.onlineStyle,
+                                        defaultCustomOrder = settings.defaultCustomStyleOrder,
+                                        styleOrderHistory = settings.styleOrderHistory,
+                                        previewLoading = state.stylePreviewLoading,
+                                        previewOutput = state.stylePreviewOutput,
+                                        previewError = state.stylePreviewError,
                                         savedKeyMasks = state.savedApiKeyMasks,
                                         enabled = !state.isBusy,
                                         onSelectMode = { onSelectTranslationMode(mode) },
                                         onSelectProvider = onSelectOnlineProvider,
+                                        onSelectStyle = onSelectOnlineStyle,
+                                        onSaveDefaultOrder = onSaveDefaultStyleOrder,
+                                        onClearHistory = onClearStyleOrderHistory,
+                                        onPreviewOrder = onPreviewStyleOrder,
                                         onSaveKey = onSaveOnlineApiKey,
                                         onClearKey = onClearOnlineApiKey
                                     )
@@ -1703,20 +1722,34 @@ private fun MtBundleOptionCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OnlineHinglishOptionCard(
     rank: Int,
     mode: TranslationModeId,
     isSelected: Boolean,
     selectedProvider: OnlineHinglishProvider,
+    selectedStyle: OnlineTranslationStyle,
+    defaultCustomOrder: String,
+    styleOrderHistory: List<String>,
+    previewLoading: Boolean,
+    previewOutput: String?,
+    previewError: String?,
     savedKeyMasks: Map<OnlineHinglishProvider, String>,
     enabled: Boolean,
     onSelectMode: () -> Unit,
     onSelectProvider: (OnlineHinglishProvider) -> Unit,
+    onSelectStyle: (OnlineTranslationStyle) -> Unit,
+    onSaveDefaultOrder: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onPreviewOrder: (String) -> Unit,
     onSaveKey: (OnlineHinglishProvider, String) -> Unit,
     onClearKey: (OnlineHinglishProvider) -> Unit
 ) {
     val uriHandler = LocalUriHandler.current
+    var draftOrder by remember(defaultCustomOrder) { mutableStateOf(defaultCustomOrder) }
+    val hasActiveProviderKey = savedKeyMasks[selectedProvider] != null
+
     Surface(
         color = if (isSelected) AccentSaffron.copy(alpha = 0.08f) else SurfaceElevated,
         border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) AccentSaffron else BorderSubtle),
@@ -1850,6 +1883,241 @@ private fun OnlineHinglishOptionCard(
                                 IconButton(onClick = { onClearKey(provider) }, enabled = enabled, modifier = Modifier.size(34.dp)) {
                                     Icon(Icons.Rounded.Delete, contentDescription = "Remove key", tint = ErrorRed, modifier = Modifier.size(16.dp))
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Translation style selector (3 choices)
+            Surface(
+                color = SurfaceDark,
+                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Translation style",
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OnlineTranslationStyle.entries.forEach { style ->
+                        val activeStyle = selectedStyle == style
+                        Surface(
+                            color = if (activeStyle) AccentTeal.copy(alpha = 0.1f) else SurfaceElevated,
+                            border = BorderStroke(1.dp, if (activeStyle) AccentTeal else BorderSubtle),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = enabled) {
+                                    onSelectMode()
+                                    onSelectStyle(style)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                RadioButton(
+                                    selected = activeStyle,
+                                    onClick = if (enabled) {
+                                        {
+                                            onSelectMode()
+                                            onSelectStyle(style)
+                                        }
+                                    } else null,
+                                    colors = RadioButtonDefaults.colors(selectedColor = AccentTeal, unselectedColor = TextSecondary),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = if (style == OnlineTranslationStyle.EVERYDAY_HINDI) "${style.displayName} (Default)" else style.displayName,
+                                        color = TextPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = style.description,
+                                        color = TextSecondary,
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Show exact verbatim system instruction
+                    Text(
+                        text = "System instruction sent to API:",
+                        color = AccentSaffron,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Surface(
+                        color = BgDark,
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = selectedStyle.systemInstruction,
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 14.sp,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+
+                    // Editable "My style instruction"
+                    Text(
+                        text = "My style instruction (optional, stored only on this phone)",
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedTextField(
+                        value = draftOrder,
+                        onValueChange = { draftOrder = it },
+                        enabled = enabled,
+                        minLines = 2,
+                        maxLines = 4,
+                        placeholder = {
+                            Text(
+                                "e.g. mujhe normal Hindi chahiye, kuch words English me hi rehne do",
+                                fontSize = 11.sp
+                            )
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AccentTeal,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Exactness rules always stay locked: exact meaning only, nothing added/invented, names & numbers unchanged, translated line only.",
+                        color = TextSecondary,
+                        fontSize = 9.sp,
+                        lineHeight = 13.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { onSaveDefaultOrder(draftOrder) },
+                            enabled = enabled,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentTeal, contentColor = Color(0xFF06201D)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Save", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { onPreviewOrder(draftOrder) },
+                            enabled = enabled && !previewLoading && hasActiveProviderKey,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, AccentSaffron),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (previewLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = AccentSaffron)
+                            } else {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(15.dp))
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text("Preview", color = AccentSaffron, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (draftOrder.isNotBlank() || defaultCustomOrder.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    draftOrder = ""
+                                    onSaveDefaultOrder("")
+                                },
+                                enabled = enabled,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, BorderSubtle),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("Clear", color = TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+
+                    if (!hasActiveProviderKey) {
+                        Text(
+                            text = "Save a free ${selectedProvider.displayName} API key above to use Preview.",
+                            color = AccentSaffron,
+                            fontSize = 10.sp
+                        )
+                    }
+                    if (!previewOutput.isNullOrBlank()) {
+                        Surface(
+                            color = AccentTeal.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.4f)),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Sample: ${OnlineHinglishProtocol.SAMPLE_PREVIEW_LINE}",
+                                    color = TextSecondary,
+                                    fontSize = 10.sp
+                                )
+                                Text(
+                                    text = "Output: $previewOutput",
+                                    color = TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                    if (!previewError.isNullOrBlank()) {
+                        Text(text = previewError, color = ErrorRed, fontSize = 10.sp)
+                    }
+
+                    if (styleOrderHistory.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Rounded.History, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(13.dp))
+                                Text("Recent style orders", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(
+                                onClick = onClearHistory,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text("Clear", color = ErrorRed, fontSize = 10.sp)
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            styleOrderHistory.forEach { past ->
+                                FilterChip(
+                                    selected = draftOrder.trim() == past,
+                                    onClick = { draftOrder = past },
+                                    label = { Text(past, fontSize = 10.sp, maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentTeal.copy(alpha = 0.16f),
+                                        selectedLabelColor = AccentTeal,
+                                        containerColor = SurfaceElevated,
+                                        labelColor = TextSecondary
+                                    )
+                                )
                             }
                         }
                     }

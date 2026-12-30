@@ -76,8 +76,8 @@ class ModelCatalogTest {
     }
 
     @Test
-    fun cacheKeys_stayUniquePerModelCombinationAndCacheVersionIsV3() {
-        assertEquals("v3_dedicated_mt", TranscriptCacheKeys.CACHE_VERSION)
+    fun cacheKeys_stayUniquePerModelCombinationAndCacheVersionIsV4() {
+        assertEquals("v4_online_style", TranscriptCacheKeys.CACHE_VERSION)
         val allKeys = mutableSetOf<String>()
         for (asr in AsrEngineId.entries) {
             for (tr in TranslationModeId.entries) {
@@ -85,6 +85,9 @@ class ModelCatalogTest {
             }
         }
         assertEquals(AsrEngineId.entries.size * TranslationModeId.entries.size, allKeys.size)
+        val k1 = TranscriptCacheKeys.forLocalFile("v.mp4", 999L, 30_000L, SourceLanguage.ENGLISH, AsrEngineId.TINYASR, TranslationModeId.ONLINE_HINGLISH, styleVariant = "groq|everyday_hi|0")
+        val k2 = TranscriptCacheKeys.forLocalFile("v.mp4", 999L, 30_000L, SourceLanguage.ENGLISH, AsrEngineId.TINYASR, TranslationModeId.ONLINE_HINGLISH, styleVariant = "groq|pure_hi|0")
+        assertFalse(k1 == k2)
     }
 
     @Test

@@ -149,7 +149,17 @@ object RomanToDevanagari {
         "follow" to "फॉलो", "link" to "लिंक", "search" to "सर्च", "account" to "अकाउंट",
         "password" to "पासवर्ड", "camera" to "कैमरा", "photo" to "फोटो", "gallery" to "गैलरी",
         "movie" to "मूवी", "show" to "शो", "series" to "सीरीज़", "episode" to "एपिसोड",
-        "bosses" to "बॉसेज़", "guys" to "गाइज़", "dude" to "ड्यूड", "bro" to "ब्रो"
+        "bosses" to "बॉसेज़", "guys" to "गाइज़", "dude" to "ड्यूड", "bro" to "ब्रो",
+        "school" to "स्कूल", "office" to "ऑफिस", "doctor" to "डॉक्टर", "train" to "ट्रेन",
+        "market" to "मार्केट", "station" to "स्टेशन", "hospital" to "हॉस्पिटल",
+        "college" to "कॉलेज", "class" to "क्लास", "teacher" to "टीचर", "student" to "स्टूडेंट",
+        "kill" to "किल", "hit" to "हिट", "water" to "वाटर", "rest" to "रेस्ट",
+        "night" to "नाइट", "morning" to "मॉर्निंग", "evening" to "ईवनिंग", "one" to "वन",
+        "two" to "टू", "three" to "थ्री", "city" to "सिटी", "village" to "विलेज",
+        "road" to "रोड", "bus" to "बस", "car" to "कार", "bike" to "बाइक",
+        "ticket" to "टिकट", "hotel" to "होटल", "bank" to "बैंक", "police" to "पुलिस",
+        "downloaded" to "डाउनलोड", "watched" to "वॉच्ड", "channel" to "चैनल",
+        "subscribe" to "सब्सक्राइब", "comment" to "कमेंट", "share" to "शेयर"
     )
 
     private val CONS_DIGRAPHS = listOf(
@@ -181,15 +191,16 @@ object RomanToDevanagari {
     fun containsDevanagari(text: String): Boolean = text.any { it in '\u0900'..'\u097F' }
 
     /**
-     * Converts Roman Hinglish into Devanagari for Hindi TTS pronunciation.
-     * Leaves existing Devanagari text, numbers, and punctuation untouched.
+     * Converts Roman Hinglish OR embedded English words inside mixed Hindi+English text
+     * into Devanagari right before neural Hindi TTS synthesis (Piper / Kokoro / Supertonic).
+     * Existing Devanagari text, numbers, and punctuation are left untouched.
      */
     fun transliterate(input: String): String {
-        if (input.isBlank() || containsDevanagari(input)) return input
+        if (input.isBlank() || input.none { it in 'a'..'z' || it in 'A'..'Z' }) return input
         val out = StringBuilder(input.length * 2)
         for (match in WORD_REGEX.findAll(input)) {
             val token = match.value
-            if (token.first().isLetter()) {
+            if (token.first() in 'a'..'z' || token.first() in 'A'..'Z') {
                 out.append(convertWord(token))
             } else {
                 out.append(token)

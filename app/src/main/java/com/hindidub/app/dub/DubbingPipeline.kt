@@ -82,7 +82,8 @@ class DubbingPipeline(
         youtubeUrl: String,
         sourceLanguage: SourceLanguage,
         settings: AppSettings,
-        callbacks: PipelineCallbacks
+        callbacks: PipelineCallbacks,
+        styleOverride: String? = null
     ): SavedDubResult {
         val watchUrl = YouTubeUrlHelper.normalizeWatchUrl(youtubeUrl)
             ?: throw IOException("Please enter a valid YouTube video URL (youtube.com/watch?v=... or youtu.be/...).")
@@ -103,8 +104,14 @@ class DubbingPipeline(
                 currentCoroutineContext().ensureActive()
             }
 
+            val effectiveOrder = styleOverride?.trim().takeUnless { it.isNullOrEmpty() }
+                ?: settings.defaultCustomStyleOrder.trim()
+            val styleVariant = if (settings.translationMode.isOnline) {
+                "${settings.onlineProvider.id}|${settings.onlineStyle.id}|${effectiveOrder.hashCode()}"
+            } else ""
+
             val cacheKey = transcriptCache.keyForYouTube(
-                watchUrl, sourceLanguage, settings.asrEngine, settings.translationMode
+                watchUrl, sourceLanguage, settings.asrEngine, settings.translationMode, styleVariant
             )
             val asrCacheKey = transcriptCache.asrKeyForYouTube(
                 watchUrl, sourceLanguage, settings.asrEngine
@@ -148,7 +155,8 @@ class DubbingPipeline(
                 cachedEntry = cached,
                 cachedAsrEntry = cachedAsr,
                 jobTempDir = jobTempDir,
-                callbacks = callbacks
+                callbacks = callbacks,
+                styleOverride = styleOverride
             )
         } finally {
             transcriber.releaseModel()
@@ -166,7 +174,8 @@ class DubbingPipeline(
         sourceLanguage: SourceLanguage,
         durationMs: Long,
         settings: AppSettings,
-        callbacks: PipelineCallbacks
+        callbacks: PipelineCallbacks,
+        styleOverride: String? = null
     ): SavedDubResult {
         validateOptionalModesBeforeStart(settings, sourceLanguage)
 
@@ -190,13 +199,20 @@ class DubbingPipeline(
                 AudioExtractor.inspectVideo(context, uri).durationMs
             }
 
+            val effectiveOrder = styleOverride?.trim().takeUnless { it.isNullOrEmpty() }
+                ?: settings.defaultCustomStyleOrder.trim()
+            val styleVariant = if (settings.translationMode.isOnline) {
+                "${settings.onlineProvider.id}|${settings.onlineStyle.id}|${effectiveOrder.hashCode()}"
+            } else ""
+
             val cacheKey = transcriptCache.keyForLocalFile(
                 displayName = displayName,
                 sizeBytes = sizeBytes,
                 durationMs = effectiveDur,
                 sourceLanguage = sourceLanguage,
                 asrEngine = settings.asrEngine,
-                translationMode = settings.translationMode
+                translationMode = settings.translationMode,
+                styleVariant = styleVariant
             )
             val asrCacheKey = transcriptCache.asrKeyForLocalFile(
                 displayName = displayName,
@@ -220,7 +236,8 @@ class DubbingPipeline(
                 cachedEntry = cached,
                 cachedAsrEntry = cachedAsr,
                 jobTempDir = jobTempDir,
-                callbacks = callbacks
+                callbacks = callbacks,
+                styleOverride = styleOverride
             )
         } finally {
             transcriber.releaseModel()
@@ -319,7 +336,8 @@ class DubbingPipeline(
         cachedEntry: CachedTranscriptEntry?,
         cachedAsrEntry: CachedTranscriptEntry?,
         jobTempDir: File,
-        callbacks: PipelineCallbacks
+        callbacks: PipelineCallbacks,
+        styleOverride: String? = null
     ): SavedDubResult {
         val clipsDir = File(jobTempDir, "tts_clips").apply { mkdirs() }
         var usedCache = false
@@ -486,10 +504,14 @@ class DubbingPipeline(
                             if (it == com.hindidub.app.model.MtModelBundleId.INDICTRANS2_200M) "IndicTrans2 200M" else "NLLB-200 600M"
                         } ?: "ML Kit"
 
+                        val effectiveOrder = styleOverride?.trim().takeUnless { it.isNullOrEmpty() }
+                            ?: settings.defaultCustomStyleOrder.trim()
                         val res = try {
                             onlineHinglishTranslator.translateSegments(
                                 segments = mergedSegments,
                                 provider = settings.onlineProvider,
+                                style = settings.onlineStyle,
+                                customOrder = effectiveOrder.ifEmpty { null },
                                 source = effectiveSource,
                                 fallbackLabel = fallbackLabel,
                                 offlineFallback = { seg ->
@@ -528,7 +550,7 @@ class DubbingPipeline(
                         doneDetail = if (res.fallbackNotice != null) {
                             "${translated.size} lines (${res.fallbackNotice})"
                         } else {
-                            "${translated.size} lines (${settings.onlineProvider.displayName} Hinglish)"
+                            "${translated.size} lines (${settings.onlineProvider.displayName} • ${settings.onlineStyle.shortName})"
                         }
                     }
 

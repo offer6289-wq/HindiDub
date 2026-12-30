@@ -27,14 +27,15 @@ data class CachedTranscriptEntry(
  * Pure Kotlin cache key builder so mode isolation is unit-testable on the JVM.
  */
 object TranscriptCacheKeys {
-    const val CACHE_VERSION = "v3_dedicated_mt"
+    const val CACHE_VERSION = "v4_online_style"
 
     fun forYouTube(
         normalizedWatchUrl: String,
         sourceLanguage: SourceLanguage,
         asrEngine: AsrEngineId = AsrEngineId.TINYASR,
-        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
-    ): String = sha256("yt|$CACHE_VERSION|$normalizedWatchUrl|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}")
+        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI,
+        styleVariant: String = ""
+    ): String = sha256("yt|$CACHE_VERSION|$normalizedWatchUrl|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}|$styleVariant")
 
     fun forLocalFile(
         displayName: String,
@@ -42,8 +43,9 @@ object TranscriptCacheKeys {
         durationMs: Long,
         sourceLanguage: SourceLanguage,
         asrEngine: AsrEngineId = AsrEngineId.TINYASR,
-        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
-    ): String = sha256("file|$CACHE_VERSION|$displayName|${sizeBytes ?: -1L}|$durationMs|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}")
+        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI,
+        styleVariant: String = ""
+    ): String = sha256("file|$CACHE_VERSION|$displayName|${sizeBytes ?: -1L}|$durationMs|${sourceLanguage.code}|${asrEngine.id}|${translationMode.id}|$styleVariant")
 
     fun asrOnlyForYouTube(
         normalizedWatchUrl: String,
@@ -337,8 +339,9 @@ class TranscriptCache(private val context: Context) {
         normalizedWatchUrl: String,
         sourceLanguage: SourceLanguage,
         asrEngine: AsrEngineId = AsrEngineId.TINYASR,
-        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
-    ): String = TranscriptCacheKeys.forYouTube(normalizedWatchUrl, sourceLanguage, asrEngine, translationMode)
+        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI,
+        styleVariant: String = ""
+    ): String = TranscriptCacheKeys.forYouTube(normalizedWatchUrl, sourceLanguage, asrEngine, translationMode, styleVariant)
 
     fun keyForLocalFile(
         displayName: String,
@@ -346,8 +349,9 @@ class TranscriptCache(private val context: Context) {
         durationMs: Long,
         sourceLanguage: SourceLanguage,
         asrEngine: AsrEngineId = AsrEngineId.TINYASR,
-        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI
-    ): String = TranscriptCacheKeys.forLocalFile(displayName, sizeBytes, durationMs, sourceLanguage, asrEngine, translationMode)
+        translationMode: TranslationModeId = TranslationModeId.MLKIT_HINDI,
+        styleVariant: String = ""
+    ): String = TranscriptCacheKeys.forLocalFile(displayName, sizeBytes, durationMs, sourceLanguage, asrEngine, translationMode, styleVariant)
 
     fun asrKeyForYouTube(
         normalizedWatchUrl: String,

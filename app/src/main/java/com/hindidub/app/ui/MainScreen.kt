@@ -32,10 +32,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -72,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,6 +101,7 @@ import com.hindidub.app.model.SourceLanguage
 import com.hindidub.app.model.StepState
 import com.hindidub.app.model.TranscriptSegment
 import com.hindidub.app.model.VideoMetadata
+import com.hindidub.app.translate.OnlineHinglishProtocol
 import com.hindidub.app.ui.theme.AccentSaffron
 import com.hindidub.app.ui.theme.AccentTeal
 import com.hindidub.app.ui.theme.AccentTealSoft
@@ -116,6 +120,11 @@ fun MainScreen(
     state: MainUiState,
     onOpenSettings: () -> Unit,
     onDownloadNllbNow: () -> Unit = {},
+    onApplyVideoStyleOrder: (String) -> Unit = {},
+    onSaveDefaultStyleOrder: (String) -> Unit = {},
+    onClearVideoStyleOrder: () -> Unit = {},
+    onClearStyleOrderHistory: () -> Unit = {},
+    onPreviewStyleOrder: (String, String) -> Unit = { _, _ -> },
     onSelectInputMode: (InputSourceMode) -> Unit,
     onYouTubeUrlChanged: (String) -> Unit,
     onPickVideo: () -> Unit,
@@ -260,6 +269,21 @@ fun MainScreen(
                 )
             }
 
+            if (state.appSettings.translationMode.isOnline) {
+                item(key = "api_style_order_chat") {
+                    ApiStyleOrderChatCard(
+                        state = state,
+                        enabled = !state.isBusy,
+                        onOpenSettings = onOpenSettings,
+                        onApplyVideoOrder = onApplyVideoStyleOrder,
+                        onSaveDefaultOrder = onSaveDefaultStyleOrder,
+                        onClearVideoOrder = onClearVideoStyleOrder,
+                        onClearHistory = onClearStyleOrderHistory,
+                        onPreview = onPreviewStyleOrder
+                    )
+                }
+            }
+
             item(key = "action") {
                 PrimaryActionSection(
                     state = state,
@@ -377,7 +401,7 @@ private fun AppHeader(
                     Spacer(Modifier.width(8.dp))
                     Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
                         Text(
-                            text = "v1.5.0",
+                            text = "v1.5.1",
                             color = AccentTeal,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -1484,16 +1508,308 @@ private fun HonestLimitsFooter(onDetailsClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ApiStyleOrderChatCard(
+    state: MainUiState,
+    enabled: Boolean,
+    onOpenSettings: () -> Unit,
+    onApplyVideoOrder: (String) -> Unit,
+    onSaveDefaultOrder: (String) -> Unit,
+    onClearVideoOrder: () -> Unit,
+    onClearHistory: () -> Unit,
+    onPreview: (String, String) -> Unit
+) {
+    val provider = state.appSettings.onlineProvider
+    val style = state.appSettings.onlineStyle
+    val hasKey = state.savedApiKeyMasks[provider] != null
+    val videoOnly = state.videoOnlyStyleOrder
+    val defaultOrder = state.appSettings.defaultCustomStyleOrder
+    val activeOrder = videoOnly?.takeIf { it.isNotBlank() } ?: defaultOrder.takeIf { it.isNotBlank() }
+    var draftOrder by remember(videoOnly, defaultOrder) {
+        mutableStateOf(videoOnly ?: defaultOrder)
+    }
+    var sampleLine by remember { mutableStateOf(OnlineHinglishProtocol.SAMPLE_PREVIEW_LINE) }
+    var showSampleEditor by remember { mutableStateOf(false) }
+
+    Surface(
+        color = SurfaceDark,
+        border = BorderStroke(1.dp, BorderSubtle),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = AccentTeal, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "API Style Order / Chat",
+                            color = TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${provider.displayName} • ${style.shortName}",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onOpenSettings,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text("Style settings", color = AccentSaffron, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (!hasKey) {
+                Surface(
+                    color = AccentSaffron.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, AccentSaffron.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "No ${provider.displayName} key saved yet. Add a free key to use API style orders & Preview.",
+                            color = AccentSaffron,
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenSettings,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentSaffron, contentColor = Color(0xFF1F1200)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("Add key", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            if (activeOrder != null) {
+                Surface(
+                    color = AccentTeal.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (!videoOnly.isNullOrBlank()) "Active for this video only" else "Saved default style",
+                                color = AccentTeal,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = activeOrder,
+                                color = TextPrimary,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (!videoOnly.isNullOrBlank()) {
+                                    onClearVideoOrder()
+                                    draftOrder = defaultOrder
+                                } else {
+                                    onSaveDefaultOrder("")
+                                    draftOrder = ""
+                                }
+                            },
+                            enabled = enabled,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear active order", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = draftOrder,
+                onValueChange = { draftOrder = it },
+                enabled = enabled,
+                minLines = 2,
+                maxLines = 4,
+                placeholder = {
+                    Text(
+                        "Type an order (Hindi/Hinglish/English), e.g. \"is video me thoda funny style rakho\"",
+                        fontSize = 11.sp
+                    )
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AccentTeal,
+                    unfocusedBorderColor = BorderSubtle,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { onApplyVideoOrder(draftOrder) },
+                    enabled = enabled && draftOrder.isNotBlank(),
+                    shape = RoundedCornerShape(9.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentTeal, contentColor = Color(0xFF06201D)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Apply to this video only", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = { onSaveDefaultOrder(draftOrder) },
+                    enabled = enabled && draftOrder.isNotBlank(),
+                    shape = RoundedCornerShape(9.dp),
+                    border = BorderStroke(1.dp, AccentTeal),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Save as default", color = AccentTeal, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { onPreview(draftOrder, sampleLine) },
+                    enabled = enabled && hasKey && !state.stylePreviewLoading,
+                    shape = RoundedCornerShape(9.dp),
+                    border = BorderStroke(1.dp, AccentSaffron),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    if (state.stylePreviewLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = AccentSaffron)
+                    } else {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text("Preview", color = AccentSaffron, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                TextButton(
+                    onClick = { showSampleEditor = !showSampleEditor },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text(if (showSampleEditor) "Hide sample line" else "Edit sample line", color = TextSecondary, fontSize = 10.sp)
+                }
+            }
+
+            if (showSampleEditor) {
+                OutlinedTextField(
+                    value = sampleLine,
+                    onValueChange = { sampleLine = it },
+                    enabled = enabled,
+                    singleLine = false,
+                    maxLines = 2,
+                    label = { Text("Sample line for preview", fontSize = 10.sp) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentSaffron,
+                        unfocusedBorderColor = BorderSubtle,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (!state.stylePreviewOutput.isNullOrBlank()) {
+                Surface(
+                    color = AccentTeal.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Sample: $sampleLine", color = TextSecondary, fontSize = 10.sp)
+                        Text("Result: ${state.stylePreviewOutput}", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            if (!state.stylePreviewError.isNullOrBlank()) {
+                Text(state.stylePreviewError, color = ErrorRed, fontSize = 11.sp)
+            }
+
+            if (state.appSettings.styleOrderHistory.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Rounded.History, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(13.dp))
+                        Text("Past style orders (tap to reuse)", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = onClearHistory, enabled = enabled, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Clear history", tint = ErrorRed, modifier = Modifier.size(14.dp))
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    state.appSettings.styleOrderHistory.forEach { past ->
+                        FilterChip(
+                            selected = draftOrder.trim() == past,
+                            onClick = { draftOrder = past },
+                            label = { Text(past, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentTeal.copy(alpha = 0.16f),
+                                selectedLabelColor = AccentTeal,
+                                containerColor = SurfaceElevated,
+                                labelColor = TextSecondary
+                            )
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Stored only on your phone. Exactness rules (exact meaning, nothing added/invented, names & numbers unchanged, translated line only) are never dropped.",
+                color = TextSecondary,
+                fontSize = 9.sp,
+                lineHeight = 13.sp
+            )
+        }
+    }
+}
+
 @Composable
 private fun HonestLimitsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        title = { Text("About HindiDub v1.5.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("About HindiDub v1.5.1", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("• ASR Catalog (heavy → light): Whisper large-v3-turbo (547 MB), small.en (181 MB), small multilingual (181 MB), base.en (57 MB, Recommended), tiny.en (31 MB), and TinyASR (default). whisper.cpp/Whisper: MIT, TinyASR: Apache-2.0.", color = TextSecondary, fontSize = 12.sp)
-                Text("• Translation Catalog (exact → light): IndicTrans2 1B (1.08 GB, MIT), IndicTrans2 dist 200M (276 MB, Recommended default, MIT), NLLB-200 dist 600M (858 MB, 200 langs, CC BY-NC 4.0 — non-commercial use only), MADLAD-400 3B (3.06 GB, Apache-2.0), ML Kit Translate (fast fallback), and Online Hinglish (Groq / Gemini with your own encrypted free key).", color = TextSecondary, fontSize = 12.sp)
+                Text("• Translation Catalog (exact → light): IndicTrans2 1B (1.08 GB, MIT), IndicTrans2 dist 200M (276 MB, Recommended default, MIT), NLLB-200 dist 600M (858 MB, 200 langs, CC BY-NC 4.0 — non-commercial use only), MADLAD-400 3B (3.06 GB, Apache-2.0), ML Kit Translate (fast fallback), and Online API Translation (Groq / Gemini with your own encrypted free key, 3 styles + custom order/chat box).", color = TextSecondary, fontSize = 12.sp)
                 Text("• Neural Hindi voices run offline via sherpa-onnx v2.0.4: Piper Rohan (64 MB), Kokoro-82M (334 MB), Supertonic 3 int8 (123 MB).", color = TextSecondary, fontSize = 12.sp)
                 Text("• Generated Hindi audio is machine-generated synthetic speech.", color = AccentSaffron, fontSize = 12.sp)
                 Text("• YouTube extraction can break when YouTube changes things; local gallery video dubbing always works.", color = TextSecondary, fontSize = 12.sp)

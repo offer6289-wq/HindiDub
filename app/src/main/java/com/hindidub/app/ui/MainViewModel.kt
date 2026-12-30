@@ -35,7 +35,10 @@ import com.hindidub.app.settings.TranslationModeId
 import com.hindidub.app.settings.TtsModelId
 import com.hindidub.app.translate.EncryptedApiKeyStore
 import com.hindidub.app.translate.HindiTranslator
+import com.hindidub.app.translate.OnlineHinglishProtocol
 import com.hindidub.app.translate.OnlineHinglishProvider
+import com.hindidub.app.translate.OnlineHinglishTranslator
+import com.hindidub.app.translate.OnlineTranslationStyle
 import com.hindidub.app.tts.TtsModelManager
 import com.hindidub.app.tts.TtsModelStatus
 import com.hindidub.app.tts.VoicePreviewManager
@@ -92,7 +95,11 @@ data class MainUiState(
     val missingOptionalModePrompt: Boolean = false,
     val offerNllbBundleDownload: Boolean = false,
     val expandedSegmentIds: Set<Int> = emptySet(),
-    val showLimitsDialog: Boolean = false
+    val showLimitsDialog: Boolean = false,
+    val videoOnlyStyleOrder: String? = null,
+    val stylePreviewLoading: Boolean = false,
+    val stylePreviewOutput: String? = null,
+    val stylePreviewError: String? = null
 ) {
     val isBusy: Boolean
         get() = isServiceRunning ||
@@ -159,6 +166,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val optionalModelManager = OptionalEngineModelManager(appContext)
     private val mtModelManager = MtModelManager(appContext)
     private val apiKeyStore = EncryptedApiKeyStore(appContext)
+    private val onlineTranslator = OnlineHinglishTranslator(apiKeyStore)
     private val translator = HindiTranslator()
     private val ttsModelManager = TtsModelManager(appContext)
     private val voicePreviewManager = VoicePreviewManager(appContext, ttsModelManager)
@@ -362,6 +370,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 savedApiKeyMasks = loadMaskedApiKeys(),
                 infoMessage = "${provider.displayName} API key removed."
             )
+        }
+    }
+
+    fun selectOnlineStyle(style: OnlineTranslationStyle) {
+        settingsStore.setOnlineStyle(style)
+        _uiState.update { it.copy(stylePreviewOutput = null, stylePreviewError = null) }
+    }
+
+    fun saveDefaultCustomStyleOrder(order: String) {
+        val clean = order.trim()
+        settingsStore.setDefaultCustomStyleOrder(clean, recordHistory = true)
+        _uiState.update {
+            it.copy(
+                videoOnlyStyleOrder = null,
+                infoMessage = if (clean.isEmpty()) {
+                    "Default style instruction cleared."
+                } else {
+                    "Saved as your default style instruction."
+                }
+            )
+        }
+    }
+
+    fun applyVideoOnlyStyleOrder(order: String) {
+        val clean = order.trim()
+        if (clean.isNotEmpty()) {
+            settingsStore.recordStyleOrderHistory(clean)
+        }
+        _uiState.update {
+            it.copy(
+                videoOnlyStyleOrder = clean.ifEmpty { null },
+                infoMessage = if (clean.isEmpty()) {
+                    "Cleared per-video style override."
+                } else {
+                    "Style order applied to this video only."
+                }
+            )
+        }
+    }
+
+    fun clearVideoOnlyStyleOrder() {
+        _uiState.update { it.copy(videoOnlyStyleOrder = null) }
+    }
+
+    fun clearStyleOrderHistory() {
+        settingsStore.clearStyleOrderHistory()
+    }
+
+    fun previewStyleOrder(order: String, sampleLine: String = OnlineHinglishProtocol.SAMPLE_PREVIEW_LINE) {
+        val cur = _uiState.value
+        val provider = cur.appSettings.onlineProvider
+        val style = cur.appSettings.onlineStyle
+        val cleanOrder = order.trim().ifEmpty {
+            cur.videoOnlyStyleOrder?.trim().orEmpty().ifEmpty { cur.appSettings.defaultCustomStyleOrder.trim() }
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(stylePreviewLoading = true, stylePreviewOutput = null, stylePreviewError = null) }
+            try {
+                val preview = onlineTranslator.previewLine(
+                    provider = provider,
+                    style = style,
+                    customOrder = cleanOrder.ifEmpty { null },
+                    sampleLine = sampleLine.trim().ifEmpty { OnlineHinglishProtocol.SAMPLE_PREVIEW_LINE },
+                    source = if (cur.selectedLanguage == SourceLanguage.AUTO) SourceLanguage.ENGLISH else cur.selectedLanguage
+                )
+                if (cleanOrder.isNotEmpty()) {
+                    settingsStore.recordStyleOrderHistory(cleanOrder)
+                }
+                _uiState.update { it.copy(stylePreviewLoading = false, stylePreviewOutput = preview, stylePreviewError = null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        stylePreviewLoading = false,
+                        stylePreviewError = e.message ?: "Preview failed. Check your API key and internet."
+                    )
+                }
+            }
         }
     }
 
@@ -769,14 +856,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     displayName = video.displayName,
                     sizeBytes = video.sizeBytes,
                     language = state.selectedLanguage,
-                    durationMs = video.durationMs
+                    durationMs = video.durationMs,
+                    styleOverride = state.videoOnlyStyleOrder
                 )
             }
             InputSourceMode.YOUTUBE_URL -> {
                 DubbingForegroundService.startYouTubeDub(
                     context = appContext,
                     youtubeUrl = state.youtubeUrl.trim(),
-                    language = state.selectedLanguage
+                    language = state.selectedLanguage,
+                    styleOverride = state.videoOnlyStyleOrder
                 )
             }
         }

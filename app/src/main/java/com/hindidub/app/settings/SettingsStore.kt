@@ -30,6 +30,11 @@ class SettingsStore(context: Context) {
             onlineProvider = com.hindidub.app.translate.OnlineHinglishProvider.fromId(
                 prefs.getString(KEY_ONLINE_PROVIDER, com.hindidub.app.translate.OnlineHinglishProvider.GROQ.id)
             ),
+            onlineStyle = com.hindidub.app.translate.OnlineTranslationStyle.fromId(
+                prefs.getString(KEY_ONLINE_STYLE, com.hindidub.app.translate.OnlineTranslationStyle.EVERYDAY_HINDI.id)
+            ),
+            defaultCustomStyleOrder = prefs.getString(KEY_CUSTOM_STYLE_ORDER, "").orEmpty(),
+            styleOrderHistory = readHistory(),
             selectedTtsModel = TtsModelId.fromId(prefs.getString(KEY_TTS_MODEL, TtsModelId.PIPER.id)),
             kokoroSpeakerId = prefs.getInt(KEY_KOKORO_SID, 33).let { if (it in 31..34) it else 33 },
             supertonicSpeakerId = prefs.getInt(KEY_SUPERTONIC_SID, 5).let { if (it in 0..9) it else 5 },
@@ -38,6 +43,16 @@ class SettingsStore(context: Context) {
             saveFolderUri = prefs.getString(KEY_SAVE_FOLDER_URI, null),
             saveFolderLabel = prefs.getString(KEY_SAVE_FOLDER_LABEL, null)
         )
+    }
+
+    private fun readHistory(): List<String> {
+        val raw = prefs.getString(KEY_STYLE_ORDER_HISTORY, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(HISTORY_DELIM).map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_HISTORY)
+    }
+
+    private fun writeHistory(items: List<String>) {
+        prefs.edit().putString(KEY_STYLE_ORDER_HISTORY, items.joinToString(HISTORY_DELIM)).apply()
     }
 
     fun refresh(): AppSettings = read().also { _settings.value = it }
@@ -55,6 +70,39 @@ class SettingsStore(context: Context) {
     fun setOnlineProvider(provider: com.hindidub.app.translate.OnlineHinglishProvider) {
         prefs.edit().putString(KEY_ONLINE_PROVIDER, provider.id).apply()
         _settings.value = _settings.value.copy(onlineProvider = provider)
+    }
+
+    fun setOnlineStyle(style: com.hindidub.app.translate.OnlineTranslationStyle) {
+        prefs.edit().putString(KEY_ONLINE_STYLE, style.id).apply()
+        _settings.value = _settings.value.copy(onlineStyle = style)
+    }
+
+    fun setDefaultCustomStyleOrder(order: String, recordHistory: Boolean = true) {
+        val clean = order.trim()
+        prefs.edit().putString(KEY_CUSTOM_STYLE_ORDER, clean).apply()
+        val updatedHistory = if (recordHistory && clean.isNotEmpty()) {
+            (listOf(clean) + _settings.value.styleOrderHistory.filterNot { it == clean }).take(MAX_HISTORY)
+        } else {
+            _settings.value.styleOrderHistory
+        }
+        if (recordHistory && clean.isNotEmpty()) writeHistory(updatedHistory)
+        _settings.value = _settings.value.copy(
+            defaultCustomStyleOrder = clean,
+            styleOrderHistory = updatedHistory
+        )
+    }
+
+    fun recordStyleOrderHistory(order: String) {
+        val clean = order.trim()
+        if (clean.isEmpty()) return
+        val updated = (listOf(clean) + _settings.value.styleOrderHistory.filterNot { it == clean }).take(MAX_HISTORY)
+        writeHistory(updated)
+        _settings.value = _settings.value.copy(styleOrderHistory = updated)
+    }
+
+    fun clearStyleOrderHistory() {
+        prefs.edit().remove(KEY_STYLE_ORDER_HISTORY).apply()
+        _settings.value = _settings.value.copy(styleOrderHistory = emptyList())
     }
 
     fun setTtsModel(model: TtsModelId) {
@@ -97,6 +145,11 @@ class SettingsStore(context: Context) {
         private const val KEY_ASR_ENGINE = "asr_engine"
         private const val KEY_TRANSLATION_MODE = "translation_mode"
         private const val KEY_ONLINE_PROVIDER = "online_provider"
+        private const val KEY_ONLINE_STYLE = "online_style"
+        private const val KEY_CUSTOM_STYLE_ORDER = "custom_style_order"
+        private const val KEY_STYLE_ORDER_HISTORY = "style_order_history"
+        private const val HISTORY_DELIM = "\u001E"
+        private const val MAX_HISTORY = 10
         private const val KEY_TTS_MODEL = "tts_model"
         private const val KEY_KOKORO_SID = "kokoro_sid"
         private const val KEY_SUPERTONIC_SID = "supertonic_sid"

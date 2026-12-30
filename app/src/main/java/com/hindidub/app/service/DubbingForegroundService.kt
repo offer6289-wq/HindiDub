@@ -186,6 +186,7 @@ class DubbingForegroundService : Service() {
                 val sizeBytes = intent.getLongExtra(EXTRA_SIZE_BYTES, -1L).takeIf { it >= 0L }
                 val langCode = intent.getStringExtra(EXTRA_LANG_CODE) ?: SourceLanguage.ENGLISH.code
                 val durationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L)
+                val styleOverride = intent.getStringExtra(EXTRA_STYLE_OVERRIDE)
                 val lang = SourceLanguage.entries.firstOrNull { it.code == langCode } ?: SourceLanguage.ENGLISH
                 val settings = settingsStore.refresh()
 
@@ -200,7 +201,8 @@ class DubbingForegroundService : Service() {
                         sourceLanguage = lang,
                         durationMs = durationMs,
                         settings = settings,
-                        callbacks = serviceCallbacks
+                        callbacks = serviceCallbacks,
+                        styleOverride = styleOverride
                     )
                 }
             }
@@ -208,6 +210,7 @@ class DubbingForegroundService : Service() {
             ACTION_START_YOUTUBE -> {
                 val url = intent.getStringExtra(EXTRA_YOUTUBE_URL) ?: return START_NOT_STICKY
                 val langCode = intent.getStringExtra(EXTRA_LANG_CODE) ?: SourceLanguage.ENGLISH.code
+                val styleOverride = intent.getStringExtra(EXTRA_STYLE_OVERRIDE)
                 val lang = SourceLanguage.entries.firstOrNull { it.code == langCode } ?: SourceLanguage.ENGLISH
                 val settings = settingsStore.refresh()
 
@@ -219,7 +222,8 @@ class DubbingForegroundService : Service() {
                         youtubeUrl = url,
                         sourceLanguage = lang,
                         settings = settings,
-                        callbacks = serviceCallbacks
+                        callbacks = serviceCallbacks,
+                        styleOverride = styleOverride
                     )
                 }
             }
@@ -421,6 +425,7 @@ class DubbingForegroundService : Service() {
         private const val EXTRA_YOUTUBE_URL = "youtube_url"
         private const val EXTRA_LANG_CODE = "lang_code"
         private const val EXTRA_DURATION_MS = "duration_ms"
+        private const val EXTRA_STYLE_OVERRIDE = "style_override"
 
         fun startLocalDub(
             context: Context,
@@ -428,7 +433,8 @@ class DubbingForegroundService : Service() {
             displayName: String,
             sizeBytes: Long?,
             language: SourceLanguage,
-            durationMs: Long
+            durationMs: Long,
+            styleOverride: String? = null
         ) {
             val intent = Intent(context, DubbingForegroundService::class.java).apply {
                 action = ACTION_START_LOCAL
@@ -437,6 +443,7 @@ class DubbingForegroundService : Service() {
                 putExtra(EXTRA_SIZE_BYTES, sizeBytes ?: -1L)
                 putExtra(EXTRA_LANG_CODE, language.code)
                 putExtra(EXTRA_DURATION_MS, durationMs)
+                if (!styleOverride.isNullOrBlank()) putExtra(EXTRA_STYLE_OVERRIDE, styleOverride)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -448,12 +455,14 @@ class DubbingForegroundService : Service() {
         fun startYouTubeDub(
             context: Context,
             youtubeUrl: String,
-            language: SourceLanguage
+            language: SourceLanguage,
+            styleOverride: String? = null
         ) {
             val intent = Intent(context, DubbingForegroundService::class.java).apply {
                 action = ACTION_START_YOUTUBE
                 putExtra(EXTRA_YOUTUBE_URL, youtubeUrl)
                 putExtra(EXTRA_LANG_CODE, language.code)
+                if (!styleOverride.isNullOrBlank()) putExtra(EXTRA_STYLE_OVERRIDE, styleOverride)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
