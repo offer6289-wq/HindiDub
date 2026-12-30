@@ -143,13 +143,13 @@ fun MainScreen(
         ) {
             item(key = "header") {
                 AppHeader(
-                    asrReady = state.isAsrModelsReady || (state.appSettings.asrEngine == com.hindidub.app.settings.AsrEngineId.WHISPER_SMALL_EN && state.isSelectedAsrDownloaded),
+                    asrReady = state.isAsrModelsReady || (state.appSettings.asrEngine.isWhisper && state.isSelectedAsrDownloaded),
                     onSettingsClick = onOpenSettings,
                     onInfoClick = { onShowLimitsDialog(true) }
                 )
             }
 
-            if (state.appSettings.asrEngine == com.hindidub.app.settings.AsrEngineId.TINYASR &&
+            if (!state.appSettings.asrEngine.isWhisper &&
                 (state.modelSetupState !is ModelSetupState.Ready || !state.isAsrModelsReady)
             ) {
                 item(key = "model_setup") {
@@ -220,7 +220,7 @@ fun MainScreen(
             item(key = "language") {
                 LanguageSelectorCard(
                     selected = state.selectedLanguage,
-                    whisperSelected = state.appSettings.asrEngine == com.hindidub.app.settings.AsrEngineId.WHISPER_SMALL_EN,
+                    englishOnlyModelName = if (state.appSettings.asrEngine.englishOnly) state.appSettings.asrEngine.shortName else null,
                     enabled = !state.isBusy,
                     onSelect = onSelectLanguage
                 )
@@ -351,7 +351,7 @@ private fun AppHeader(
                     Spacer(Modifier.width(8.dp))
                     Surface(color = AccentTealSoft, shape = RoundedCornerShape(6.dp)) {
                         Text(
-                            text = "v1.3.0",
+                            text = "v1.4.0",
                             color = AccentTeal,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -408,6 +408,9 @@ private fun ActiveSettingsSummaryCard(
 ) {
     val s = state.appSettings
     val missingOptional = state.hasMissingSelectedOptionalModel
+    val estLabel = state.selectedVideo?.durationMs?.takeIf { it > 0L }?.let { dur ->
+        com.hindidub.app.settings.DubTimeEstimator.estimateLabel(dur, s.asrEngine, s.translationMode)
+    }.orEmpty()
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         border = BorderStroke(1.dp, if (missingOptional) AccentSaffron.copy(alpha = 0.7f) else BorderSubtle),
@@ -453,6 +456,14 @@ private fun ActiveSettingsSummaryCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (estLabel.isNotBlank()) {
+                    Text(
+                        text = estLabel,
+                        color = AccentTeal.copy(alpha = 0.9f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
                 if (missingOptional) {
                     Text(
                         text = "Model download needed before dubbing — tap Change.",
@@ -957,7 +968,7 @@ private fun ErrorBanner(
 @Composable
 private fun LanguageSelectorCard(
     selected: SourceLanguage,
-    whisperSelected: Boolean = false,
+    englishOnlyModelName: String? = null,
     enabled: Boolean,
     onSelect: (SourceLanguage) -> Unit
 ) {
@@ -974,10 +985,10 @@ private fun LanguageSelectorCard(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             )
-            if (whisperSelected && selected != SourceLanguage.ENGLISH) {
+            if (englishOnlyModelName != null && selected != SourceLanguage.ENGLISH) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Whisper small.en supports English videos only. Switch to Fast (TinyASR) in Settings for ${selected.displayName}.",
+                    text = "$englishOnlyModelName supports English videos only. Pick a multilingual model (Whisper small / large-v3-turbo / TinyASR) for ${selected.displayName}.",
                     color = AccentSaffron,
                     fontSize = 11.sp
                 )
@@ -1390,15 +1401,14 @@ private fun HonestLimitsDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceDark,
-        title = { Text("About HindiDub v1.3.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("About HindiDub v1.4.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("• ASR modes: Fast TinyASR (default, Apache-2.0) or Quality English Whisper small.en (190 MB, whisper.cpp MIT + Whisper MIT).", color = TextSecondary, fontSize = 13.sp)
-                Text("• Translation modes: Normal Hindi ML Kit (default) or Hinglish Qwen2.5-1.5B-Instruct (1.04 GB, llama.cpp MIT + Qwen2.5 Apache-2.0).", color = TextSecondary, fontSize = 13.sp)
-                Text("• Neural Hindi voices run offline via sherpa-onnx v2.0.4: Piper Rohan (fast, 64 MB), Kokoro-82M (natural, 334 MB), Supertonic 3 int8 (balanced, 123 MB).", color = TextSecondary, fontSize = 13.sp)
-                Text("• Generated Hindi audio is machine-generated synthetic speech.", color = AccentSaffron, fontSize = 13.sp)
-                Text("• YouTube extraction can break when YouTube changes things; local gallery video dubbing always works.", color = TextSecondary, fontSize = 13.sp)
-                Text("• Very long videos (1–3 hours) take time and battery; keep your phone charging.", color = TextSecondary, fontSize = 13.sp)
+                Text("• ASR Catalog (heavy → light): Whisper large-v3-turbo (547 MB), small.en (181 MB), small multilingual (181 MB), base.en (57 MB, Recommended), tiny.en (31 MB), and TinyASR (default). whisper.cpp/Whisper: MIT, TinyASR: Apache-2.0.", color = TextSecondary, fontSize = 12.sp)
+                Text("• Translation Catalog (heavy → light): Qwen3-4B (2.33 GB), Qwen3-1.7B (1.03 GB), Qwen2.5-1.5B (1.04 GB), Qwen3-0.6B (378 MB, Recommended), Qwen2.5-0.5B (469 MB, Fastest Hinglish), and ML Kit (default). llama.cpp: MIT, Qwen2.5/3: Apache-2.0.", color = TextSecondary, fontSize = 12.sp)
+                Text("• Neural Hindi voices run offline via sherpa-onnx v2.0.4: Piper Rohan (64 MB), Kokoro-82M (334 MB), Supertonic 3 int8 (123 MB).", color = TextSecondary, fontSize = 12.sp)
+                Text("• Generated Hindi audio is machine-generated synthetic speech.", color = AccentSaffron, fontSize = 12.sp)
+                Text("• YouTube extraction can break when YouTube changes things; local gallery video dubbing always works.", color = TextSecondary, fontSize = 12.sp)
             }
         },
         confirmButton = {

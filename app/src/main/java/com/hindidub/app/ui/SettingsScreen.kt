@@ -167,9 +167,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 0) Choose-able ASR & Translation Mode (v1.3.0)
+            // 0) Full Ranked Model Catalog (v1.4.0)
             item {
-                SectionHeader(icon = Icons.Rounded.Tune, title = "Sunne aur translate karne ka mode")
+                SectionHeader(icon = Icons.Rounded.Tune, title = "Model Catalog (Ranked: Heavy → Light)")
             }
 
             item {
@@ -192,86 +192,122 @@ fun SettingsScreen(
                                 text = "Active: ${settings.modeSummaryShort()}",
                                 color = AccentTeal,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = "4 mixes possible",
+                                text = "Used: ${TimecodeFormatter.formatFileSize(state.catalogDownloadedBytes)}",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        if (state.availableStorageBytes > 0L) {
+                            Text(
+                                text = "Free storage: ${TimecodeFormatter.formatFileSize(state.availableStorageBytes)} • Heaviest at top, fastest/lightest at bottom.",
                                 color = TextSecondary,
                                 fontSize = 11.sp
                             )
                         }
 
-                        // Choice A — Kaun sunega (ASR)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Kaun sunega (Speech-to-Text)",
-                                color = TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        DefaultModeOptionCard(
-                            title = "Fast — TinyASR",
-                            badge = "Default",
-                            description = "Small download, fast, works for English, Hindi & other languages.",
-                            sizeLabel = "Built-in setup",
-                            isSelected = settings.asrEngine == AsrEngineId.TINYASR,
-                            enabled = !state.isBusy,
-                            onSelect = { onSelectAsrEngine(AsrEngineId.TINYASR) }
-                        )
-                        OptionalModeOptionCard(
-                            modelId = OptionalEngineModelId.WHISPER_SMALL_EN,
-                            title = "Quality English — Whisper small.en",
-                            badge = "English only",
-                            description = "Much more accurate English transcription with timestamps. Slower & larger.",
-                            isSelected = settings.asrEngine == AsrEngineId.WHISPER_SMALL_EN,
-                            status = state.optionalModelStatuses[OptionalEngineModelId.WHISPER_SMALL_EN]
-                                ?: OptionalModelStatus.NotDownloaded,
-                            enabled = !state.isBusy,
-                            onSelect = { onSelectAsrEngine(AsrEngineId.WHISPER_SMALL_EN) },
-                            onDownload = { onDownloadOptionalModel(OptionalEngineModelId.WHISPER_SMALL_EN) },
-                            onPause = { onPauseOptionalModel(OptionalEngineModelId.WHISPER_SMALL_EN) },
-                            onDelete = { onDeleteOptionalModel(OptionalEngineModelId.WHISPER_SMALL_EN) }
-                        )
-
+                        // LIST A — Kaun sunega (ASR), ranked A1 (heaviest) -> A6 (lightest)
                         Spacer(Modifier.height(2.dp))
-
-                        // Choice B — Kaise translate hoga
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Translate, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "Kaise translate hoga (Style)",
+                                text = "Kaun sunega (ASR) — Heaviest to Lightest",
                                 color = TextPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        DefaultModeOptionCard(
-                            title = "Normal Hindi — ML Kit",
-                            badge = "Default",
-                            description = "Fast on-device translation in formal / shuddh Hindi.",
-                            sizeLabel = "Built-in setup",
-                            isSelected = settings.translationMode == TranslationModeId.MLKIT_HINDI,
-                            enabled = !state.isBusy,
-                            onSelect = { onSelectTranslationMode(TranslationModeId.MLKIT_HINDI) }
-                        )
-                        OptionalModeOptionCard(
-                            modelId = OptionalEngineModelId.QWEN_HINGLISH,
-                            title = "Hinglish (roz-marra wali Hindi)",
-                            badge = "Qwen2.5-1.5B",
-                            description = "Everyday spoken Hinglish in Devanagari (keeps game, level, boss words). Slower.",
-                            isSelected = settings.translationMode == TranslationModeId.QWEN_HINGLISH,
-                            status = state.optionalModelStatuses[OptionalEngineModelId.QWEN_HINGLISH]
-                                ?: OptionalModelStatus.NotDownloaded,
-                            enabled = !state.isBusy,
-                            onSelect = { onSelectTranslationMode(TranslationModeId.QWEN_HINGLISH) },
-                            onDownload = { onDownloadOptionalModel(OptionalEngineModelId.QWEN_HINGLISH) },
-                            onPause = { onPauseOptionalModel(OptionalEngineModelId.QWEN_HINGLISH) },
-                            onDelete = { onDeleteOptionalModel(OptionalEngineModelId.QWEN_HINGLISH) }
-                        )
+                        AsrEngineId.entries.forEach { engine ->
+                            val opt = engine.optionalModelId
+                            if (opt == null) {
+                                DefaultModeOptionCard(
+                                    rank = engine.rank,
+                                    title = engine.displayName,
+                                    qualityLabel = engine.qualityLabel,
+                                    speedLabel = engine.speedLabel,
+                                    languageLabel = engine.languageLabel,
+                                    description = engine.description,
+                                    sizeLabel = engine.approxSizeLabel,
+                                    isSelected = settings.asrEngine == engine,
+                                    enabled = !state.isBusy,
+                                    onSelect = { onSelectAsrEngine(engine) }
+                                )
+                            } else {
+                                OptionalModeOptionCard(
+                                    rank = engine.rank,
+                                    modelId = opt,
+                                    title = engine.displayName,
+                                    qualityLabel = engine.qualityLabel,
+                                    speedLabel = engine.speedLabel,
+                                    languageLabel = engine.languageLabel,
+                                    recommendedBadge = if (engine.isRecommended) "Recommended" else null,
+                                    description = engine.description,
+                                    availableStorageBytes = state.availableStorageBytes,
+                                    isSelected = settings.asrEngine == engine,
+                                    status = state.optionalModelStatuses[opt] ?: OptionalModelStatus.NotDownloaded,
+                                    enabled = !state.isBusy,
+                                    onSelect = { onSelectAsrEngine(engine) },
+                                    onDownload = { onDownloadOptionalModel(opt) },
+                                    onPause = { onPauseOptionalModel(opt) },
+                                    onDelete = { onDeleteOptionalModel(opt) }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+
+                        // LIST B — Kaise translate hoga, ranked B1 (heaviest) -> B6 (lightest)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Translate, contentDescription = null, tint = AccentSaffron, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Kaise translate hoga — Heaviest to Lightest",
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        TranslationModeId.entries.forEach { mode ->
+                            val opt = mode.optionalModelId
+                            if (opt == null) {
+                                DefaultModeOptionCard(
+                                    rank = mode.rank,
+                                    title = mode.displayName,
+                                    qualityLabel = mode.qualityLabel,
+                                    speedLabel = mode.speedLabel,
+                                    languageLabel = mode.languageLabel,
+                                    description = mode.description,
+                                    sizeLabel = mode.approxSizeLabel,
+                                    isSelected = settings.translationMode == mode,
+                                    enabled = !state.isBusy,
+                                    onSelect = { onSelectTranslationMode(mode) }
+                                )
+                            } else {
+                                OptionalModeOptionCard(
+                                    rank = mode.rank,
+                                    modelId = opt,
+                                    title = mode.displayName,
+                                    qualityLabel = mode.qualityLabel,
+                                    speedLabel = mode.speedLabel,
+                                    languageLabel = mode.languageLabel,
+                                    recommendedBadge = if (mode.isRecommended) mode.recommendedBadgeText else null,
+                                    description = mode.description,
+                                    availableStorageBytes = state.availableStorageBytes,
+                                    isSelected = settings.translationMode == mode,
+                                    status = state.optionalModelStatuses[opt] ?: OptionalModelStatus.NotDownloaded,
+                                    enabled = !state.isBusy,
+                                    onSelect = { onSelectTranslationMode(mode) },
+                                    onDownload = { onDownloadOptionalModel(opt) },
+                                    onPause = { onPauseOptionalModel(opt) },
+                                    onDelete = { onDeleteOptionalModel(opt) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1050,8 +1086,11 @@ private fun SaveFolderCard(
 
 @Composable
 private fun DefaultModeOptionCard(
+    rank: Int,
     title: String,
-    badge: String,
+    qualityLabel: String,
+    speedLabel: String,
+    languageLabel: String,
     description: String,
     sizeLabel: String,
     isSelected: Boolean,
@@ -1077,13 +1116,19 @@ private fun DefaultModeOptionCard(
                 modifier = Modifier.size(22.dp)
             )
             Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text(
+                        text = "#$rank  $title",
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
                     Spacer(Modifier.width(6.dp))
                     Surface(color = SurfaceDark, shape = RoundedCornerShape(6.dp)) {
                         Text(
@@ -1094,8 +1139,16 @@ private fun DefaultModeOptionCard(
                         )
                     }
                 }
-                Text(badge, color = AccentTeal, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(2.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CatalogMiniChip("Quality: $qualityLabel", AccentTeal)
+                    CatalogMiniChip("Speed: $speedLabel", AccentSaffron)
+                }
+                Text(
+                    text = "$languageLabel • Built-in default",
+                    color = AccentTeal,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium
+                )
                 Text(description, color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
             }
         }
@@ -1104,10 +1157,15 @@ private fun DefaultModeOptionCard(
 
 @Composable
 private fun OptionalModeOptionCard(
+    rank: Int,
     modelId: OptionalEngineModelId,
     title: String,
-    badge: String,
+    qualityLabel: String,
+    speedLabel: String,
+    languageLabel: String,
+    recommendedBadge: String?,
     description: String,
+    availableStorageBytes: Long,
     isSelected: Boolean,
     status: OptionalModelStatus,
     enabled: Boolean,
@@ -1117,9 +1175,14 @@ private fun OptionalModeOptionCard(
     onDelete: () -> Unit
 ) {
     val isDownloaded = status is OptionalModelStatus.Downloaded
+    val lowSpaceWarning = !isDownloaded &&
+        availableStorageBytes > 0L &&
+        availableStorageBytes < modelId.expectedBytes + 300L * 1024L * 1024L
+
     val borderColor = when {
         isSelected -> AccentSaffron
         isDownloaded -> AccentTeal.copy(alpha = 0.45f)
+        recommendedBadge != null -> AccentTeal.copy(alpha = 0.35f)
         else -> BorderSubtle
     }
     val bgColor = if (isSelected) AccentSaffron.copy(alpha = 0.1f) else SurfaceElevated
@@ -1141,13 +1204,19 @@ private fun OptionalModeOptionCard(
                     modifier = Modifier.size(22.dp)
                 )
                 Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(
+                            text = "#$rank  $title",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
                         Spacer(Modifier.width(6.dp))
                         Surface(color = SurfaceDark, shape = RoundedCornerShape(6.dp)) {
                             Text(
@@ -1160,7 +1229,22 @@ private fun OptionalModeOptionCard(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(badge, color = AccentSaffron, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        CatalogMiniChip("Quality: $qualityLabel", AccentSaffron)
+                        CatalogMiniChip("Speed: $speedLabel", AccentTeal)
+                        if (recommendedBadge != null) {
+                            Surface(color = AccentTealSoft, shape = RoundedCornerShape(5.dp)) {
+                                Text(
+                                    text = recommendedBadge,
+                                    color = AccentTeal,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(languageLabel, color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                         Text(
                             text = when (status) {
                                 is OptionalModelStatus.Downloaded -> "• Downloaded"
@@ -1179,9 +1263,21 @@ private fun OptionalModeOptionCard(
                             fontWeight = FontWeight.Medium
                         )
                     }
-                    Spacer(Modifier.height(2.dp))
                     Text(description, color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
-                    Spacer(Modifier.height(2.dp))
+                    if (lowSpaceWarning) {
+                        Text(
+                            text = "Low storage warning: ${TimecodeFormatter.formatFileSize(availableStorageBytes)} free, needs ~${modelId.sizeLabel} + buffer.",
+                            color = ErrorRed,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    } else if (modelId.isHeavyWarning && !isDownloaded) {
+                        Text(
+                            text = "Heavy model — needs ~${modelId.minFreeRamMb / 1000.0} GB free RAM while running.",
+                            color = AccentSaffron.copy(alpha = 0.85f),
+                            fontSize = 10.sp
+                        )
+                    }
                     Text(modelId.licenseSummary, color = TextSecondary.copy(alpha = 0.78f), fontSize = 9.sp)
                 }
             }
@@ -1321,5 +1417,21 @@ private fun OptionalModeOptionCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CatalogMiniChip(text: String, tint: Color) {
+    Surface(
+        color = tint.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(5.dp)
+    ) {
+        Text(
+            text = text,
+            color = tint,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+        )
     }
 }

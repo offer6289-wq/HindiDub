@@ -61,6 +61,8 @@ data class MainUiState(
     val appSettings: AppSettings = AppSettings(),
     val ttsModelStatuses: Map<TtsModelId, TtsModelStatus> = emptyMap(),
     val optionalModelStatuses: Map<OptionalEngineModelId, OptionalModelStatus> = emptyMap(),
+    val catalogDownloadedBytes: Long = 0L,
+    val availableStorageBytes: Long = -1L,
     val cacheStats: CacheStats = CacheStats(0, 0L),
     val selectedVideo: VideoMetadata? = null,
     val pipelineStage: PipelineStage = PipelineStage.IDLE,
@@ -96,17 +98,15 @@ data class MainUiState(
             (modelSetupState as ModelSetupState.Ready).language == selectedLanguage
 
     val isSelectedAsrDownloaded: Boolean
-        get() = when (appSettings.asrEngine) {
-            AsrEngineId.TINYASR -> true
-            AsrEngineId.WHISPER_SMALL_EN ->
-                optionalModelStatuses[OptionalEngineModelId.WHISPER_SMALL_EN] is OptionalModelStatus.Downloaded
+        get() {
+            val opt = appSettings.asrEngine.optionalModelId ?: return true
+            return optionalModelStatuses[opt] is OptionalModelStatus.Downloaded
         }
 
     val isSelectedTranslationDownloaded: Boolean
-        get() = when (appSettings.translationMode) {
-            TranslationModeId.MLKIT_HINDI -> true
-            TranslationModeId.QWEN_HINGLISH ->
-                optionalModelStatuses[OptionalEngineModelId.QWEN_HINGLISH] is OptionalModelStatus.Downloaded
+        get() {
+            val opt = appSettings.translationMode.optionalModelId ?: return true
+            return optionalModelStatuses[opt] is OptionalModelStatus.Downloaded
         }
 
     val hasMissingSelectedOptionalModel: Boolean
@@ -120,9 +120,10 @@ data class MainUiState(
 
     val canStartDubbing: Boolean
         get() {
-            val baseReady = when (appSettings.asrEngine) {
-                AsrEngineId.TINYASR -> isAsrModelsReady
-                AsrEngineId.WHISPER_SMALL_EN -> true // validated explicitly in startDubbing() so user gets clear download prompt
+            val baseReady = if (appSettings.asrEngine.isWhisper) {
+                true // validated explicitly in startDubbing() so user gets clear download prompt
+            } else {
+                isAsrModelsReady
             }
             return baseReady && !isBusy && when (inputMode) {
                 InputSourceMode.LOCAL_FILE -> selectedVideo != null && selectedVideo.hasAudioTrack
@@ -246,6 +247,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 showSettingsScreen = true,
+                catalogDownloadedBytes = optionalModelManager.totalDownloadedBytes(),
+                availableStorageBytes = optionalModelManager.availableStorageBytes(),
                 cacheStats = transcriptCache.stats()
             )
         }
@@ -256,40 +259,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showSettingsScreen = false) }
     }
 
-    // --- ASR & Translation Mode Selection (v1.3.0) ---
+    // --- Full Ranked ASR & Translation Catalog Selection (v1.4.0) ---
     fun selectAsrEngine(engine: AsrEngineId) {
         if (_uiState.value.isBusy) return
-        when (engine) {
-            AsrEngineId.TINYASR -> {
-                settingsStore.setAsrEngine(AsrEngineId.TINYASR)
-                _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
-            }
-            AsrEngineId.WHISPER_SMALL_EN -> {
-                if (optionalModelManager.isDownloaded(OptionalEngineModelId.WHISPER_SMALL_EN)) {
-                    settingsStore.setAsrEngine(AsrEngineId.WHISPER_SMALL_EN)
-                    _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
-                } else {
-                    downloadOptionalModel(OptionalEngineModelId.WHISPER_SMALL_EN, autoSelectOnComplete = true)
-                }
-            }
+        val opt = engine.optionalModelId
+        if (opt == null || optionalModelManager.isDownloaded(opt)) {
+            settingsStore.setAsrEngine(engine)
+            _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
+        } else {
+            downloadOptionalModel(opt, autoSelectOnComplete = true)
         }
     }
 
     fun selectTranslationMode(mode: TranslationModeId) {
         if (_uiState.value.isBusy) return
-        when (mode) {
-            TranslationModeId.MLKIT_HINDI -> {
-                settingsStore.setTranslationMode(TranslationModeId.MLKIT_HINDI)
-                _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
-            }
-            TranslationModeId.QWEN_HINGLISH -> {
-                if (optionalModelManager.isDownloaded(OptionalEngineModelId.QWEN_HINGLISH)) {
-                    settingsStore.setTranslationMode(TranslationModeId.QWEN_HINGLISH)
-                    _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
-                } else {
-                    downloadOptionalModel(OptionalEngineModelId.QWEN_HINGLISH, autoSelectOnComplete = true)
-                }
-            }
+        val opt = mode.optionalModelId
+        if (opt == null || optionalModelManager.isDownloaded(opt)) {
+            settingsStore.setTranslationMode(mode)
+            _uiState.update { it.copy(missingOptionalModePrompt = false, errorMessage = null) }
+        } else {
+            downloadOptionalModel(opt, autoSelectOnComplete = true)
         }
     }
 
@@ -299,24 +288,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 optionalModelManager.downloadModel(id)
                 if (autoSelectOnComplete) {
-                    when (id) {
-                        OptionalEngineModelId.WHISPER_SMALL_EN -> {
-                            settingsStore.setAsrEngine(AsrEngineId.WHISPER_SMALL_EN)
-                            _uiState.update {
-                                it.copy(
-                                    missingOptionalModePrompt = false,
-                                    infoMessage = "Whisper small.en ready and selected."
-                                )
-                            }
+                    val asrMatch = AsrEngineId.entries.firstOrNull { it.optionalModelId == id }
+                    val trMatch = TranslationModeId.entries.firstOrNull { it.optionalModelId == id }
+                    if (asrMatch != null) {
+                        settingsStore.setAsrEngine(asrMatch)
+                        _uiState.update {
+                            it.copy(
+                                missingOptionalModePrompt = false,
+                                infoMessage = "${asrMatch.shortName} ready and selected."
+                            )
                         }
-                        OptionalEngineModelId.QWEN_HINGLISH -> {
-                            settingsStore.setTranslationMode(TranslationModeId.QWEN_HINGLISH)
-                            _uiState.update {
-                                it.copy(
-                                    missingOptionalModePrompt = false,
-                                    infoMessage = "Hinglish (Qwen2.5-1.5B) ready and selected."
-                                )
-                            }
+                    } else if (trMatch != null) {
+                        settingsStore.setTranslationMode(trMatch)
+                        _uiState.update {
+                            it.copy(
+                                missingOptionalModePrompt = false,
+                                infoMessage = "${trMatch.shortName} ready and selected."
+                            )
                         }
                     }
                 }
@@ -337,28 +325,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         optionalDownloadJobs.remove(id)?.cancel()
         optionalModelManager.deleteModel(id)
         val cur = settingsStore.settings.value
-        when (id) {
-            OptionalEngineModelId.WHISPER_SMALL_EN -> {
-                if (cur.asrEngine == AsrEngineId.WHISPER_SMALL_EN) {
-                    settingsStore.setAsrEngine(AsrEngineId.TINYASR)
-                    _uiState.update {
-                        it.copy(
-                            infoMessage = "Whisper model deleted. Switched back to default Fast (TinyASR) mode.",
-                            missingOptionalModePrompt = false
-                        )
-                    }
-                }
+        if (cur.asrEngine.optionalModelId == id) {
+            settingsStore.setAsrEngine(AsrEngineId.TINYASR)
+            _uiState.update {
+                it.copy(
+                    infoMessage = "${id.displayName} deleted. Switched back to default TinyASR.",
+                    missingOptionalModePrompt = false
+                )
             }
-            OptionalEngineModelId.QWEN_HINGLISH -> {
-                if (cur.translationMode == TranslationModeId.QWEN_HINGLISH) {
-                    settingsStore.setTranslationMode(TranslationModeId.MLKIT_HINDI)
-                    _uiState.update {
-                        it.copy(
-                            infoMessage = "Qwen Hinglish model deleted. Switched back to default Normal Hindi (ML Kit) mode.",
-                            missingOptionalModePrompt = false
-                        )
-                    }
-                }
+        } else if (cur.translationMode.optionalModelId == id) {
+            settingsStore.setTranslationMode(TranslationModeId.MLKIT_HINDI)
+            _uiState.update {
+                it.copy(
+                    infoMessage = "${id.displayName} deleted. Switched back to default ML Kit Normal Hindi.",
+                    missingOptionalModePrompt = false
+                )
             }
         }
     }
@@ -601,22 +582,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Strict guard: never silently fall back to another ASR or Translation engine.
         val missingNames = buildList {
-            if (state.appSettings.asrEngine == AsrEngineId.WHISPER_SMALL_EN &&
-                !optionalModelManager.isDownloaded(OptionalEngineModelId.WHISPER_SMALL_EN)
-            ) {
-                add("Whisper small.en (${OptionalEngineModelId.WHISPER_SMALL_EN.sizeLabel})")
+            val asrOpt = state.appSettings.asrEngine.optionalModelId
+            if (asrOpt != null && !optionalModelManager.isDownloaded(asrOpt)) {
+                add("${state.appSettings.asrEngine.shortName} (${asrOpt.sizeLabel})")
             }
-            if (state.appSettings.translationMode == TranslationModeId.QWEN_HINGLISH &&
-                !optionalModelManager.isDownloaded(OptionalEngineModelId.QWEN_HINGLISH)
-            ) {
-                add("Qwen Hinglish (${OptionalEngineModelId.QWEN_HINGLISH.sizeLabel})")
+            val trOpt = state.appSettings.translationMode.optionalModelId
+            if (trOpt != null && !optionalModelManager.isDownloaded(trOpt)) {
+                add("${state.appSettings.translationMode.shortName} (${trOpt.sizeLabel})")
             }
         }
         if (missingNames.isNotEmpty()) {
             _uiState.update {
                 it.copy(
                     missingOptionalModePrompt = true,
-                    errorMessage = "Selected mode needs ${missingNames.joinToString(" and ")} downloaded first. Open Settings to download it, or switch back to default Fast / Normal Hindi."
+                    errorMessage = "Selected mode needs ${missingNames.joinToString(" and ")} downloaded first. Open Settings to download it, or pick a lighter default."
                 )
             }
             return

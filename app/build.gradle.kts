@@ -13,9 +13,9 @@ android {
         applicationId = "com.hindidub.app"
         minSdk = 26
         targetSdk = 35
-        // Existing v1.2.2 release used versionCode = 8; bump to 9 so 1.3.0 installs as an update over previous versions.
-        versionCode = 9
-        versionName = "1.3.0"
+        // Permanent package ID — never add .debug or any suffix so updates install in place.
+        versionCode = 10
+        versionName = "1.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -33,9 +33,19 @@ android {
         }
     }
 
+    signingConfigs {
+        create("hindidub") {
+            storeFile = rootProject.file("keystore/hindidub.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("hindidub")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -43,6 +53,7 @@ android {
         }
         debug {
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("hindidub")
         }
     }
 

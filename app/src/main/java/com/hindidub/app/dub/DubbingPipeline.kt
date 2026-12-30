@@ -228,13 +228,15 @@ class DubbingPipeline(
         isAudioOnly: Boolean,
         settings: AppSettings
     ): List<PipelineStepItem> {
-        val asrStepLabel = when (settings.asrEngine) {
-            AsrEngineId.TINYASR -> "Listening / extracting text (TinyASR)"
-            AsrEngineId.WHISPER_SMALL_EN -> "Whisper text nikal raha hai…"
+        val asrStepLabel = if (settings.asrEngine.isWhisper) {
+            "${settings.asrEngine.shortName} text nikal raha hai…"
+        } else {
+            "Listening / extracting text (TinyASR)"
         }
-        val translateStepLabel = when (settings.translationMode) {
-            TranslationModeId.MLKIT_HINDI -> "Translating to Hindi (ML Kit)"
-            TranslationModeId.QWEN_HINGLISH -> "Hinglish me translate ho raha hai (Qwen)…"
+        val translateStepLabel = if (settings.translationMode.isQwen) {
+            "Hinglish me translate ho raha hai (${settings.translationMode.shortName})…"
+        } else {
+            "Translating to Hindi (ML Kit)"
         }
         return PipelinePlan.buildSteps(
             needsTtsModelDownload = needsModelDownload,
@@ -249,23 +251,25 @@ class DubbingPipeline(
     }
 
     /**
-     * Never silently substitutes another engine if the user explicitly chose Whisper or Qwen.
+     * Never silently substitutes another engine if the user explicitly chose a Whisper or Qwen model.
      */
     private fun validateOptionalModesBeforeStart(settings: AppSettings, sourceLanguage: SourceLanguage) {
-        if (settings.asrEngine == AsrEngineId.WHISPER_SMALL_EN) {
-            if (!optionalModelManager.isDownloaded(OptionalEngineModelId.WHISPER_SMALL_EN)) {
-                throw IOException("Whisper small.en model (190 MB) is not downloaded yet. Download it in Settings or switch to Fast (TinyASR).")
+        val asrOpt = settings.asrEngine.optionalModelId
+        if (asrOpt != null) {
+            if (!optionalModelManager.isDownloaded(asrOpt)) {
+                throw IOException("${settings.asrEngine.displayName} (${asrOpt.sizeLabel}) is not downloaded yet. Download it in Settings or switch to TinyASR.")
             }
-            if (sourceLanguage != SourceLanguage.ENGLISH) {
-                throw IOException("Whisper small.en is for English videos only. Pick English as source language or switch to Fast (TinyASR) mode.")
+            if (settings.asrEngine.englishOnly && sourceLanguage != SourceLanguage.ENGLISH) {
+                throw IOException("${settings.asrEngine.displayName} is for English videos only. Pick English or switch to a multilingual model (Whisper small / large-v3-turbo / TinyASR).")
             }
-            checkFreeRam(OptionalEngineModelId.WHISPER_SMALL_EN.minFreeRamMb, "Whisper small.en")
+            checkFreeRam(asrOpt.minFreeRamMb, settings.asrEngine.displayName)
         }
-        if (settings.translationMode == TranslationModeId.QWEN_HINGLISH) {
-            if (!optionalModelManager.isDownloaded(OptionalEngineModelId.QWEN_HINGLISH)) {
-                throw IOException("Qwen Hinglish model (1.04 GB) is not downloaded yet. Download it in Settings or switch to Normal Hindi (ML Kit).")
+        val trOpt = settings.translationMode.optionalModelId
+        if (trOpt != null) {
+            if (!optionalModelManager.isDownloaded(trOpt)) {
+                throw IOException("${settings.translationMode.displayName} (${trOpt.sizeLabel}) is not downloaded yet. Download it in Settings or switch to ML Kit Normal Hindi.")
             }
-            checkFreeRam(OptionalEngineModelId.QWEN_HINGLISH.minFreeRamMb, "Qwen2.5-1.5B Hinglish")
+            checkFreeRam(trOpt.minFreeRamMb, settings.translationMode.displayName)
         }
     }
 
@@ -344,17 +348,19 @@ class DubbingPipeline(
                     }
 
                     val rawSegments = try {
-                        when (settings.asrEngine) {
-                            AsrEngineId.TINYASR -> transcriber.transcribeVideo(
+                        if (settings.asrEngine.isWhisper) {
+                            whisperTranscriber.transcribeVideo(
                                 uri = audioUri,
-                                language = sourceLanguage,
+                                asrEngine = settings.asrEngine,
+                                sourceLanguage = sourceLanguage,
                                 durationMs = durationMs,
                                 onStage = onAsrStage,
                                 onSegment = onAsrSeg
                             )
-                            AsrEngineId.WHISPER_SMALL_EN -> whisperTranscriber.transcribeVideo(
+                        } else {
+                            transcriber.transcribeVideo(
                                 uri = audioUri,
-                                sourceLanguage = sourceLanguage,
+                                language = sourceLanguage,
                                 durationMs = durationMs,
                                 onStage = onAsrStage,
                                 onSegment = onAsrSeg
@@ -398,56 +404,54 @@ class DubbingPipeline(
 
                 currentCoroutineContext().ensureActive()
 
-                // Step 2: Translate (ML Kit Normal Hindi OR Qwen2.5-1.5B Hinglish)
-                val startDetail = when (settings.translationMode) {
-                    TranslationModeId.MLKIT_HINDI -> "Translating ${mergedSegments.size} lines..."
-                    TranslationModeId.QWEN_HINGLISH -> "Loading Qwen2.5-1.5B for Hinglish…"
+                // Step 2: Translate (ML Kit Normal Hindi OR any Qwen2.5/Qwen3 Hinglish model)
+                val startDetail = if (settings.translationMode.isQwen) {
+                    "Loading ${settings.translationMode.shortName}…"
+                } else {
+                    "Translating ${mergedSegments.size} lines..."
                 }
                 callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, startDetail, 0f)
                 callbacks.onStage(PipelineStage.TRANSLATING, 0f, startDetail)
 
                 val translated: List<TranscriptSegment>
                 val doneDetail: String
-                when (settings.translationMode) {
-                    TranslationModeId.MLKIT_HINDI -> {
-                        translated = translator.translateSegments(
+                if (settings.translationMode.isQwen) {
+                    val stats = try {
+                        qwenTranslator.translateSegments(
                             segments = mergedSegments,
+                            translationMode = settings.translationMode,
                             source = sourceLanguage,
-                            onProgress = { done, total, latestHindi ->
+                            onProgress = { done, total, latestHinglish ->
                                 val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
-                                val detail = "Translating: $done / $total"
+                                val detail = "${settings.translationMode.shortName}: $done / $total"
                                 callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
                                 callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
-                                if (latestHindi.isNotBlank()) callbacks.onLiveLines(hindi = latestHindi)
+                                if (latestHinglish.isNotBlank()) callbacks.onLiveLines(hindi = latestHinglish)
                             }
                         )
-                        doneDetail = "${translated.size} lines (ML Kit)"
+                    } finally {
+                        // Unload Qwen LLM RAM before TTS model loads
+                        qwenTranslator.releaseModel()
                     }
-
-                    TranslationModeId.QWEN_HINGLISH -> {
-                        val stats = try {
-                            qwenTranslator.translateSegments(
-                                segments = mergedSegments,
-                                source = sourceLanguage,
-                                onProgress = { done, total, latestHinglish ->
-                                    val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
-                                    val detail = "Hinglish (Qwen): $done / $total"
-                                    callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
-                                    callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
-                                    if (latestHinglish.isNotBlank()) callbacks.onLiveLines(hindi = latestHinglish)
-                                }
-                            )
-                        } finally {
-                            // Unload Qwen LLM RAM before TTS model loads
-                            qwenTranslator.releaseModel()
-                        }
-                        translated = stats.segments
-                        doneDetail = if (stats.mlKitFallbackCount > 0) {
-                            "${translated.size} Hinglish lines (${stats.mlKitFallbackCount} ML Kit fallback)"
-                        } else {
-                            "${translated.size} Hinglish lines (Qwen)"
-                        }
+                    translated = stats.segments
+                    doneDetail = if (stats.mlKitFallbackCount > 0) {
+                        "${translated.size} lines (${stats.mlKitFallbackCount} ML Kit fallback)"
+                    } else {
+                        "${translated.size} lines (${settings.translationMode.shortName})"
                     }
+                } else {
+                    translated = translator.translateSegments(
+                        segments = mergedSegments,
+                        source = sourceLanguage,
+                        onProgress = { done, total, latestHindi ->
+                            val frac = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                            val detail = "Translating: $done / $total"
+                            callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.ACTIVE, detail, frac)
+                            callbacks.onStage(PipelineStage.TRANSLATING, frac, detail)
+                            if (latestHindi.isNotBlank()) callbacks.onLiveLines(hindi = latestHindi)
+                        }
+                    )
+                    doneDetail = "${translated.size} lines (ML Kit)"
                 }
 
                 callbacks.onStepUpdate(PipelinePlan.STEP_TRANSLATE, StepState.DONE, doneDetail, 1f)

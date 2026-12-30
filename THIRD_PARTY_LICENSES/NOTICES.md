@@ -1,6 +1,6 @@
 # Third-Party Licenses & Notices
 
-HindiDub uses the following open-source libraries and models (downloaded on-device on first use; TTS model weights are not bundled inside the APK):
+HindiDub uses the following open-source libraries and models (downloaded on-device on first use; model weights are not bundled inside the APK):
 
 1. **TinyASR** (`dkaraush/tinyasr`) — Apache License 2.0
    - Silero VAD (`snakers4/silero-vad`) — MIT License
@@ -17,9 +17,15 @@ HindiDub uses the following open-source libraries and models (downloaded on-devi
 9. **Apache Commons Compress** — Apache License 2.0
 10. **whisper.cpp v1.9.6** (`ggml-org/whisper.cpp`) — MIT License
     - Built as isolated `libwhisper_jni.so` (static `ggml`, hidden visibility, 16 KB page aligned).
-11. **OpenAI Whisper `small.en` (`ggml-small.en-q5_1.bin`, 190,098,681 bytes)** — MIT License
-    - Downloaded on demand inside the app (not bundled in the APK), SHA-256 verified.
+11. **OpenAI Whisper GGML weights (`ggerganov/whisper.cpp`)** — MIT License
+    - `ggml-large-v3-turbo-q5_0.bin`, `ggml-small.en-q5_1.bin`, `ggml-small-q5_1.bin`, `ggml-base.en-q5_1.bin`, `ggml-tiny.en-q5_1.bin`.
+    - All downloaded on demand inside the app (not bundled in the APK), SHA-256 verified.
 12. **llama.cpp v1.2.0** (`ggml-org/llama.cpp`) — MIT License
     - Built as isolated `libllama_jni.so` (static `ggml`, hidden visibility, 16 KB page aligned).
-13. **Qwen2.5-1.5B-Instruct (`qwen2.5-1.5b-instruct-q4_k_m.gguf`, 1,117,320,736 bytes)** — Apache License 2.0
-    - Downloaded on demand inside the app (not bundled in the APK), SHA-256 verified.
+13. **Qwen2.5 & Qwen3 GGUF models** — Apache License 2.0
+    - `Qwen/Qwen3-4B-GGUF` (`Qwen3-4B-Q4_K_M.gguf`)
+    - `unsloth/Qwen3-1.7B-GGUF` (`Qwen3-1.7B-Q4_K_M.gguf` — official Qwen repo only hosts `Q8_0`)
+    - `Qwen/Qwen2.5-1.5B-Instruct-GGUF` (`qwen2.5-1.5b-instruct-q4_k_m.gguf`)
+    - `unsloth/Qwen3-0.6B-GGUF` (`Qwen3-0.6B-Q4_K_M.gguf` — official Qwen repo only hosts `Q8_0`)
+    - `Qwen/Qwen2.5-0.5B-Instruct-GGUF` (`qwen2.5-0.5b-instruct-q4_k_m.gguf`)
+    - Qwen2.5-3B is intentionally excluded due to its non-commercial license.

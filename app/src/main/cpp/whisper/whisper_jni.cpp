@@ -154,6 +154,7 @@ Java_com_hindidub_app_asr_WhisperNative_nativeTranscribeChunkUtf8(
         jfloatArray audioSamples,
         jint nSamples,
         jint nThreads,
+        jstring language,
         jobject progressCallback) {
     auto * holder = reinterpret_cast<WhisperHolder *>(handle);
     if (!holder || !holder->ctx || !audioSamples || nSamples <= 0) {
@@ -163,12 +164,21 @@ Java_com_hindidub_app_asr_WhisperNative_nativeTranscribeChunkUtf8(
     holder->cancel_requested.store(false, std::memory_order_relaxed);
     holder->last_progress = -1;
 
+    std::string lang = "en";
+    if (language) {
+        const char * lang_raw = env->GetStringUTFChars(language, nullptr);
+        if (lang_raw && lang_raw[0] != '\0') {
+            lang = lang_raw;
+        }
+        if (lang_raw) env->ReleaseStringUTFChars(language, lang_raw);
+    }
+
     std::vector<float> samples(static_cast<size_t>(nSamples));
     env->GetFloatArrayRegion(audioSamples, 0, nSamples, samples.data());
 
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = nThreads > 0 ? nThreads : 4;
-    params.language = "en";
+    params.language = lang.c_str();
     params.translate = false;
     params.no_context = true;
     params.no_timestamps = false;
@@ -182,8 +192,21 @@ Java_com_hindidub_app_asr_WhisperNative_nativeTranscribeChunkUtf8(
     params.max_len = 0; // Let Kotlin SentenceMerger handle natural sentence sizing
     params.suppress_blank = true;
     params.suppress_nst = true;
+    // Speed optimizations: greedy only, no fallback re-decoding stalls on long videos
     params.temperature = 0.0f;
-    params.temperature_inc = 0.2f;
+    params.temperature_inc = 0.0f;
+
+    // Limit encoder audio_ctx to actual chunk audio length (+ ~2.5s margin) when shorter than 24s
+    const int max_ctx = whisper_model_n_audio_ctx(holder->ctx);
+    const double audio_sec = static_cast<double>(nSamples) / 16000.0;
+    if (max_ctx > 256 && audio_sec < 24.0) {
+        int needed = static_cast<int>(std::ceil(audio_sec * 50.0)) + 128;
+        int aligned = ((needed + 63) / 64) * 64;
+        params.audio_ctx = std::max(128, std::min(max_ctx, aligned));
+    } else {
+        params.audio_ctx = 0;
+    }
+
     params.abort_callback = abort_cb;
     params.abort_callback_user_data = holder;
 

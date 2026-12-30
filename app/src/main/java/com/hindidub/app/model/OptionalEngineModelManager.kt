@@ -21,6 +21,18 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
+/**
+ * Full catalog of optional downloadable ASR (Whisper via whisper.cpp) and
+ * Hinglish Translation (Qwen2.5 / Qwen3 via llama.cpp) models.
+ *
+ * Every URL, exact byte length, and SHA-256 hash was verified against the
+ * official Hugging Face repository API listings.
+ *
+ * Existing v1.3.0 filenames (`ggml-small.en-q5_1.bin` and
+ * `qwen2.5-1.5b-instruct-q4_k_m.gguf`) are preserved unchanged inside
+ * `filesDir/optional_models/` so previously downloaded models are detected
+ * immediately without forcing any re-download.
+ */
 enum class OptionalEngineModelId(
     val id: String,
     val displayName: String,
@@ -30,8 +42,26 @@ enum class OptionalEngineModelId(
     val expectedSha256: String,
     val sizeLabel: String,
     val minFreeRamMb: Long,
-    val licenseSummary: String
+    val licenseSummary: String,
+    val isQwen3: Boolean = false,
+    val batchSize: Int = 5,
+    val nCtx: Int = 1536,
+    val nBatch: Int = 512,
+    val isHeavyWarning: Boolean = false
 ) {
+    // ---- LIST A: Whisper ASR (heaviest -> lightest) ----
+    WHISPER_LARGE_V3_TURBO(
+        id = "whisper_large_v3_turbo",
+        displayName = "Whisper large-v3-turbo (q5_0)",
+        fileName = "ggml-large-v3-turbo-q5_0.bin",
+        downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        expectedBytes = 574_041_195L,
+        expectedSha256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        sizeLabel = "547 MB",
+        minFreeRamMb = 1_500L,
+        licenseSummary = "whisper.cpp & OpenAI Whisper large-v3-turbo: MIT License.",
+        isHeavyWarning = true
+    ),
     WHISPER_SMALL_EN(
         id = "whisper_small_en",
         displayName = "Whisper small.en (q5_1)",
@@ -39,20 +69,122 @@ enum class OptionalEngineModelId(
         downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
         expectedBytes = 190_098_681L,
         expectedSha256 = "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30",
-        sizeLabel = "190 MB",
-        minFreeRamMb = 900L,
+        sizeLabel = "181 MB",
+        minFreeRamMb = 850L,
         licenseSummary = "whisper.cpp & OpenAI Whisper small.en: MIT License."
+    ),
+    WHISPER_SMALL_MULTI(
+        id = "whisper_small_multi",
+        displayName = "Whisper small multilingual (q5_1)",
+        fileName = "ggml-small-q5_1.bin",
+        downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+        expectedBytes = 190_085_487L,
+        expectedSha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+        sizeLabel = "181 MB",
+        minFreeRamMb = 850L,
+        licenseSummary = "whisper.cpp & OpenAI Whisper small: MIT License."
+    ),
+    WHISPER_BASE_EN(
+        id = "whisper_base_en",
+        displayName = "Whisper base.en (q5_1)",
+        fileName = "ggml-base.en-q5_1.bin",
+        downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin",
+        expectedBytes = 59_721_011L,
+        expectedSha256 = "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
+        sizeLabel = "57 MB",
+        minFreeRamMb = 500L,
+        licenseSummary = "whisper.cpp & OpenAI Whisper base.en: MIT License."
+    ),
+    WHISPER_TINY_EN(
+        id = "whisper_tiny_en",
+        displayName = "Whisper tiny.en (q5_1)",
+        fileName = "ggml-tiny.en-q5_1.bin",
+        downloadUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin",
+        expectedBytes = 32_166_155L,
+        expectedSha256 = "c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b",
+        sizeLabel = "31 MB",
+        minFreeRamMb = 350L,
+        licenseSummary = "whisper.cpp & OpenAI Whisper tiny.en: MIT License."
+    ),
+
+    // ---- LIST B: Qwen Hinglish LLMs (heaviest -> lightest, all Apache-2.0) ----
+    QWEN3_4B(
+        id = "qwen3_4b",
+        displayName = "Qwen3-4B (Q4_K_M)",
+        fileName = "Qwen3-4B-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+        expectedBytes = 2_497_280_256L,
+        expectedSha256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+        sizeLabel = "2.33 GB",
+        minFreeRamMb = 3_600L,
+        licenseSummary = "llama.cpp: MIT License • Qwen3-4B (official Qwen repo): Apache License 2.0.",
+        isQwen3 = true,
+        batchSize = 5,
+        nCtx = 1536,
+        nBatch = 512,
+        isHeavyWarning = true
+    ),
+    QWEN3_17B(
+        id = "qwen3_17b",
+        displayName = "Qwen3-1.7B (Q4_K_M)",
+        fileName = "Qwen3-1.7B-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+        expectedBytes = 1_107_409_472L,
+        expectedSha256 = "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+        sizeLabel = "1.03 GB",
+        minFreeRamMb = 1_900L,
+        licenseSummary = "llama.cpp: MIT License • Qwen3-1.7B Q4_K_M (unsloth mirror; official Qwen repo only hosts Q8_0): Apache-2.0.",
+        isQwen3 = true,
+        batchSize = 6,
+        nCtx = 1536,
+        nBatch = 512,
+        isHeavyWarning = true
     ),
     QWEN_HINGLISH(
         id = "qwen25_15b_hinglish",
-        displayName = "Qwen2.5-1.5B-Instruct (q4_k_m)",
+        displayName = "Qwen2.5-1.5B-Instruct (Q4_K_M)",
         fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
         downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
         expectedBytes = 1_117_320_736L,
         expectedSha256 = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
         sizeLabel = "1.04 GB",
         minFreeRamMb = 1_800L,
-        licenseSummary = "llama.cpp: MIT License • Qwen2.5-1.5B-Instruct: Apache License 2.0."
+        licenseSummary = "llama.cpp: MIT License • Qwen2.5-1.5B-Instruct: Apache License 2.0.",
+        isQwen3 = false,
+        batchSize = 6,
+        nCtx = 1536,
+        nBatch = 512,
+        isHeavyWarning = true
+    ),
+    QWEN3_06B(
+        id = "qwen3_06b",
+        displayName = "Qwen3-0.6B (Q4_K_M)",
+        fileName = "Qwen3-0.6B-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
+        expectedBytes = 396_705_472L,
+        expectedSha256 = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+        sizeLabel = "378 MB",
+        minFreeRamMb = 900L,
+        licenseSummary = "llama.cpp: MIT License • Qwen3-0.6B Q4_K_M (unsloth mirror; official Qwen repo only hosts Q8_0): Apache-2.0.",
+        isQwen3 = true,
+        batchSize = 8,
+        nCtx = 1536,
+        nBatch = 512
+    ),
+    QWEN25_05B(
+        id = "qwen25_05b",
+        displayName = "Qwen2.5-0.5B-Instruct (Q4_K_M)",
+        fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        expectedBytes = 491_400_032L,
+        expectedSha256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+        sizeLabel = "469 MB",
+        minFreeRamMb = 850L,
+        licenseSummary = "llama.cpp: MIT License • Qwen2.5-0.5B-Instruct: Apache License 2.0.",
+        isQwen3 = false,
+        batchSize = 8,
+        nCtx = 1536,
+        nBatch = 512
     )
 }
 
@@ -73,7 +205,7 @@ sealed interface OptionalModelStatus {
 
 /**
  * Manages resumable download, size + SHA-256 verification, pause/resume, retry,
- * and deletion for optional on-demand ASR/Translation models (Whisper small.en & Qwen2.5-1.5B).
+ * and deletion for all optional catalog models (Whisper & Qwen).
  * Models are NEVER bundled in the APK and never marked ready if partial or corrupt.
  */
 class OptionalEngineModelManager(private val context: Context) {
@@ -90,6 +222,18 @@ class OptionalEngineModelManager(private val context: Context) {
     fun isDownloaded(id: OptionalEngineModelId): Boolean {
         val f = modelFile(id)
         return f.isFile && f.length() == id.expectedBytes
+    }
+
+    fun totalDownloadedBytes(): Long =
+        OptionalEngineModelId.entries.sumOf { id ->
+            val f = modelFile(id)
+            if (f.isFile) f.length() else 0L
+        }
+
+    fun availableStorageBytes(): Long = try {
+        StatFs(rootDir.absolutePath).availableBytes
+    } catch (_: Exception) {
+        -1L
     }
 
     fun refreshStatuses() {
@@ -215,7 +359,7 @@ class OptionalEngineModelManager(private val context: Context) {
                     readTimeout = 60_000
                     instanceFollowRedirects = true
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "HindiDub-Android/1.3")
+                    setRequestProperty("User-Agent", "HindiDub-Android/1.4")
                     if (resumeOffset > 0L) {
                         setRequestProperty("Range", "bytes=$resumeOffset-")
                     }
@@ -231,7 +375,6 @@ class OptionalEngineModelManager(private val context: Context) {
                     continue
                 }
                 if (code == 416) {
-                    // Range not satisfiable — restart cleanly
                     connection.disconnect()
                     dest.delete()
                     return downloadResumable(urlStr, dest, 0L, expectedTotal, onBytes)

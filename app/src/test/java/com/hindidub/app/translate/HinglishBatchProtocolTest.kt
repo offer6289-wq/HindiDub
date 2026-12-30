@@ -79,4 +79,20 @@ class HinglishBatchProtocolTest {
         assertNull(HinglishBatchProtocol.parseSingleLine("This game is easy"))
         assertNull(HinglishBatchProtocol.parseSingleLine("ये game आसान है"))
     }
+
+    @Test
+    fun parseAndValidateBatch_stripsQwen3ThinkingBlocks() {
+        val raw = """
+            <think>
+            Let me translate these two lines naturally into Devanagari Hinglish.
+            </think>
+            1. ये लेवल बहुत डिफिकल्ट है।
+            2. अपने फोन की सेटिंग्स ओपन करो।
+        """.trimIndent()
+        val parsed = HinglishBatchProtocol.parseAndValidateBatch(raw, expectedCount = 2)
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.size)
+        assertEquals("ये लेवल बहुत डिफिकल्ट है।", parsed[0])
+        assertEquals("अपने फोन की सेटिंग्स ओपन करो।", parsed[1])
+    }
 }

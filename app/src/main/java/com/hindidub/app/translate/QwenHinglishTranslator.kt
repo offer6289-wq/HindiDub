@@ -28,7 +28,9 @@ object LlamaNative {
         maxTokens: Int,
         temperature: Float,
         topP: Float,
-        topK: Int
+        topK: Int,
+        repeatPenalty: Float,
+        noThinkPrefill: Boolean
     ): ByteArray?
 }
 
@@ -44,6 +46,8 @@ data class HinglishTranslationStats(
  */
 object HinglishBatchProtocol {
     const val DEFAULT_BATCH_SIZE = 5
+
+    private val THINK_BLOCK_REGEX = Regex("""<think>.*?</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
     val SYSTEM_PROMPT: String = """
         You are a Hindi video dubbing translator.
@@ -69,6 +73,9 @@ object HinglishBatchProtocol {
         1. ऐसे और शानदार वीडियो के लिए इस चैनल को सब्सक्राइब करना मत भूलना।
     """.trimIndent()
 
+    fun stripThinkingBlocks(raw: String): String =
+        raw.replace(THINK_BLOCK_REGEX, "").replace("<think>", "").replace("</think>", "").trim()
+
     fun buildBatchPrompt(lines: List<String>): String = buildString {
         append("Translate these ").append(lines.size)
             .append(" lines into everyday spoken Hinglish in Devanagari script ONLY. Output EXACTLY ")
@@ -86,9 +93,10 @@ object HinglishBatchProtocol {
      * Returns null if count doesn't match or any line is empty / contains excessive Roman text.
      */
     fun parseAndValidateBatch(rawOutput: String, expectedCount: Int): List<String>? {
-        if (expectedCount <= 0 || rawOutput.isBlank()) return null
+        val cleaned = stripThinkingBlocks(rawOutput)
+        if (expectedCount <= 0 || cleaned.isBlank()) return null
 
-        val nonEmptyLines = rawOutput.lineSequence()
+        val nonEmptyLines = cleaned.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("```") && it != "→" && it != "->" }
             .toList()
@@ -122,7 +130,7 @@ object HinglishBatchProtocol {
     }
 
     fun parseSingleLine(rawOutput: String): String? {
-        val candidate = rawOutput.lineSequence()
+        val candidate = stripThinkingBlocks(rawOutput).lineSequence()
             .map { it.trim() }
             .firstOrNull { it.isNotEmpty() && !it.startsWith("```") && it != "→" }
             ?.let(::sanitizeSpokenLine)
@@ -151,10 +159,11 @@ object HinglishBatchProtocol {
 }
 
 /**
- * Offline Qwen2.5-1.5B-Instruct Hinglish translator backed by llama.cpp (v1.2.0).
- * - Translates in numbered batches (default 5 segments) at low temperature (0.25) for speed & stability.
- * - Strictly validates line count/order + Devanagari script.
- * - On failure: retries batch once → per-segment LLM translation → ML Kit fallback (logged & counted).
+ * Offline Qwen2.5 / Qwen3 Hinglish translator backed by llama.cpp (v1.2.0).
+ * - Reuses the system-prompt KV cache across batches (see llama_jni.cpp).
+ * - Enforces non-thinking mode for Qwen3 models (`<think>\n\n</think>\n\n` prefill + regex strip).
+ * - Applies repetition penalty (1.12) to prevent Devanagari token loops.
+ * - Tuned batch sizes per model size; retry once → per-segment LLM → ML Kit fallback (logged & counted).
  * - Always unloads LLM RAM before TTS starts.
  */
 class QwenHinglishTranslator(
@@ -168,6 +177,9 @@ class QwenHinglishTranslator(
     @Volatile
     private var loadedHandle: Long = 0L
 
+    @Volatile
+    private var loadedModelId: OptionalEngineModelId? = null
+
     private val numThreads: Int by lazy {
         val cores = Runtime.getRuntime().availableProcessors()
         when {
@@ -180,6 +192,7 @@ class QwenHinglishTranslator(
 
     suspend fun translateSegments(
         segments: List<TranscriptSegment>,
+        translationMode: com.hindidub.app.settings.TranslationModeId,
         source: SourceLanguage,
         onProgress: (done: Int, total: Int, latestHinglish: String) -> Unit
     ): HinglishTranslationStats = withContext(worker) {
@@ -190,34 +203,36 @@ class QwenHinglishTranslator(
             return@withContext HinglishTranslationStats(passthrough, 0, 0)
         }
 
-        val modelFile = optionalModelManager.modelFile(OptionalEngineModelId.QWEN_HINGLISH)
-        if (!optionalModelManager.isDownloaded(OptionalEngineModelId.QWEN_HINGLISH)) {
-            throw IOException("Qwen Hinglish model (1.04 GB) is not downloaded yet. Download it in Settings first.")
+        val modelId = translationMode.optionalModelId
+            ?: throw IOException("${translationMode.displayName} is not a Qwen model.")
+        val modelFile = optionalModelManager.modelFile(modelId)
+        if (!optionalModelManager.isDownloaded(modelId)) {
+            throw IOException("${translationMode.displayName} (${modelId.sizeLabel}) is not downloaded yet. Download it in Settings first.")
         }
 
-        val handle = ensureLoaded(modelFile.absolutePath)
+        val handle = ensureLoaded(modelId, modelFile.absolutePath)
         val result = ArrayList<TranscriptSegment>(segments.size)
         var mlKitFallbacks = 0
         var singleRetries = 0
         var doneCount = 0
 
         try {
-            val batches = segments.chunked(HinglishBatchProtocol.DEFAULT_BATCH_SIZE)
+            val batches = segments.chunked(modelId.batchSize.coerceIn(3, 10))
             for (batch in batches) {
                 coroutineContext.ensureActive()
                 val sourceLines = batch.map { it.text.trim() }
                 val prompt = HinglishBatchProtocol.buildBatchPrompt(sourceLines)
-                val maxToks = (sourceLines.sumOf { it.length } * 2).coerceIn(192, 640)
+                val maxToks = (sourceLines.sumOf { it.length } * 2 + 48).coerceIn(192, 640)
 
-                // Attempt 1: batch translation
-                var translatedLines = runGenerate(handle, prompt, maxToks)
+                // Attempt 1: batch translation (KV-cached system prompt)
+                var translatedLines = runGenerate(handle, prompt, maxToks, modelId.isQwen3)
                     ?.let { HinglishBatchProtocol.parseAndValidateBatch(it, batch.size) }
 
                 // Attempt 2: retry batch once on validation failure
                 if (translatedLines == null) {
                     coroutineContext.ensureActive()
-                    Log.w(TAG, "Batch of ${batch.size} failed validation; retrying once...")
-                    translatedLines = runGenerate(handle, prompt, maxToks)
+                    Log.w(TAG, "${modelId.displayName} batch of ${batch.size} failed validation; retrying once...")
+                    translatedLines = runGenerate(handle, prompt, maxToks, modelId.isQwen3)
                         ?.let { HinglishBatchProtocol.parseAndValidateBatch(it, batch.size) }
                 }
 
@@ -230,13 +245,12 @@ class QwenHinglishTranslator(
                         onProgress(doneCount, segments.size, hi)
                     }
                 } else {
-                    // Fallback to per-segment LLM call, and only last resort ML Kit for that segment
-                    Log.w(TAG, "Batch retry failed; falling back to per-segment Qwen translation")
+                    Log.w(TAG, "Batch retry failed; falling back to per-segment ${modelId.displayName} translation")
                     for (seg in batch) {
                         coroutineContext.ensureActive()
                         singleRetries++
                         val singlePrompt = HinglishBatchProtocol.buildSinglePrompt(seg.text)
-                        val singleOut = runGenerate(handle, singlePrompt, 160)
+                        val singleOut = runGenerate(handle, singlePrompt, 160, modelId.isQwen3)
                             ?.let { HinglishBatchProtocol.parseSingleLine(it) }
                         val finalLine = if (singleOut != null) {
                             singleOut
@@ -254,19 +268,23 @@ class QwenHinglishTranslator(
 
             Log.i(
                 TAG,
-                "Qwen Hinglish translation finished: ${result.size} segments (singleRetries=$singleRetries, mlKitFallbacks=$mlKitFallbacks)"
+                "${modelId.displayName} finished: ${result.size} segments (singleRetries=$singleRetries, mlKitFallbacks=$mlKitFallbacks)"
             )
             return@withContext HinglishTranslationStats(result, mlKitFallbacks, singleRetries)
         } catch (e: CancellationException) {
             LlamaNative.nativeRequestCancel(handle, true)
             throw e
         } finally {
-            // Free Qwen 1.5B RAM before TTS model loads
             releaseModel()
         }
     }
 
-    private fun runGenerate(handle: Long, userPrompt: String, maxTokens: Int): String? {
+    private fun runGenerate(
+        handle: Long,
+        userPrompt: String,
+        maxTokens: Int,
+        isQwen3: Boolean
+    ): String? {
         return try {
             val bytes = LlamaNative.nativeGenerateUtf8(
                 handle = handle,
@@ -275,7 +293,9 @@ class QwenHinglishTranslator(
                 maxTokens = maxTokens,
                 temperature = TEMPERATURE,
                 topP = TOP_P,
-                topK = TOP_K
+                topK = TOP_K,
+                repeatPenalty = REPEAT_PENALTY,
+                noThinkPrefill = isQwen3
             ) ?: return null
             bytes.decodeToString().trim().takeIf { it.isNotEmpty() }
         } catch (e: Exception) {
@@ -289,18 +309,20 @@ class QwenHinglishTranslator(
         if (h != 0L) LlamaNative.nativeRequestCancel(h, true)
     }
 
-    private fun ensureLoaded(modelPath: String): Long {
-        if (loadedHandle != 0L) return loadedHandle
+    private fun ensureLoaded(modelId: OptionalEngineModelId, modelPath: String): Long {
+        if (loadedHandle != 0L && loadedModelId == modelId) return loadedHandle
+        releaseModel()
         val h = LlamaNative.nativeLoadModel(
             modelPath = modelPath,
-            nCtx = N_CTX,
+            nCtx = modelId.nCtx,
             nThreads = numThreads,
-            nBatch = N_BATCH
+            nBatch = modelId.nBatch
         )
         if (h == 0L) {
-            throw IOException("Could not load Qwen2.5-1.5B Hinglish model. Free some RAM or re-download it in Settings.")
+            throw IOException("Could not load ${modelId.displayName}. Free some RAM or re-download it in Settings.")
         }
         loadedHandle = h
+        loadedModelId = modelId
         return h
     }
 
@@ -308,6 +330,7 @@ class QwenHinglishTranslator(
         val h = loadedHandle
         if (h != 0L) {
             loadedHandle = 0L
+            loadedModelId = null
             LlamaNative.nativeFreeModel(h)
         }
     }
@@ -320,10 +343,9 @@ class QwenHinglishTranslator(
 
     companion object {
         private const val TAG = "QwenHinglishTranslator"
-        private const val N_CTX = 2048
-        private const val N_BATCH = 512
         private const val TEMPERATURE = 0.25f
         private const val TOP_P = 0.85f
         private const val TOP_K = 20
+        private const val REPEAT_PENALTY = 1.12f
     }
 }

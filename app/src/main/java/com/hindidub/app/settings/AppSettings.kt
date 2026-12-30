@@ -1,32 +1,121 @@
 package com.hindidub.app.settings
 
+import com.hindidub.app.model.OptionalEngineModelId
+import kotlin.math.roundToInt
+
+/**
+ * LIST A — Ranked heaviest / best quality (rank 1) -> lightest / fastest (rank 6).
+ * IDs for existing v1.3.0 entries (`whisper_small_en`, `tinyasr`) are preserved unchanged.
+ */
 enum class AsrEngineId(
+    val rank: Int,
     val id: String,
     val displayName: String,
     val shortName: String,
+    val qualityLabel: String,
+    val speedLabel: String,
+    val languageLabel: String,
     val description: String,
     val approxSizeLabel: String,
     val requiresDownload: Boolean,
-    val englishOnly: Boolean
+    val englishOnly: Boolean,
+    val isRecommended: Boolean = false,
+    val optionalModelId: OptionalEngineModelId? = null,
+    val estimateRealTimeFactor: Float = 0.25f
 ) {
-    TINYASR(
-        id = "tinyasr",
-        displayName = "Fast (TinyASR)",
-        shortName = "TinyASR",
-        description = "Small & fast. Works for English, Hindi & other languages.",
-        approxSizeLabel = "Included (~31 MB pack)",
-        requiresDownload = false,
-        englishOnly = false
+    WHISPER_LARGE_V3_TURBO(
+        rank = 1,
+        id = "whisper_large_v3_turbo",
+        displayName = "Whisper large-v3-turbo (q5_0)",
+        shortName = "Whisper large-v3-turbo",
+        qualityLabel = "Best",
+        speedLabel = "Bahut slow",
+        languageLabel = "Multilingual",
+        description = "Sabse best quality, bahut slow — sirf powerful phone / chhote video ke liye.",
+        approxSizeLabel = "547 MB",
+        requiresDownload = true,
+        englishOnly = false,
+        optionalModelId = OptionalEngineModelId.WHISPER_LARGE_V3_TURBO,
+        estimateRealTimeFactor = 2.6f
     ),
     WHISPER_SMALL_EN(
+        rank = 2,
         id = "whisper_small_en",
-        displayName = "Quality English (Whisper small.en)",
-        shortName = "Whisper",
-        description = "Much sharper English transcription. English videos only; slower.",
-        approxSizeLabel = "190 MB",
+        displayName = "Whisper small.en (q5_1)",
+        shortName = "Whisper small.en",
+        qualityLabel = "Bahut achhi",
+        speedLabel = "Slow",
+        languageLabel = "English only",
+        description = "High accuracy English transcription; longer wait on mid-range phones.",
+        approxSizeLabel = "181 MB",
         requiresDownload = true,
-        englishOnly = true
+        englishOnly = true,
+        optionalModelId = OptionalEngineModelId.WHISPER_SMALL_EN,
+        estimateRealTimeFactor = 0.70f
+    ),
+    WHISPER_SMALL_MULTI(
+        rank = 3,
+        id = "whisper_small_multi",
+        displayName = "Whisper small multilingual (q5_1)",
+        shortName = "Whisper small",
+        qualityLabel = "Bahut achhi",
+        speedLabel = "Slow",
+        languageLabel = "Hindi, English + 90",
+        description = "For non-English videos where Whisper accuracy matters most.",
+        approxSizeLabel = "181 MB",
+        requiresDownload = true,
+        englishOnly = false,
+        optionalModelId = OptionalEngineModelId.WHISPER_SMALL_MULTI,
+        estimateRealTimeFactor = 0.75f
+    ),
+    WHISPER_BASE_EN(
+        rank = 4,
+        id = "whisper_base_en",
+        displayName = "Whisper base.en (q5_1)",
+        shortName = "Whisper base.en",
+        qualityLabel = "Achhi",
+        speedLabel = "Fast",
+        languageLabel = "English only",
+        description = "Speed aur quality ka best balance for English videos.",
+        approxSizeLabel = "57 MB",
+        requiresDownload = true,
+        englishOnly = true,
+        isRecommended = true,
+        optionalModelId = OptionalEngineModelId.WHISPER_BASE_EN,
+        estimateRealTimeFactor = 0.25f
+    ),
+    WHISPER_TINY_EN(
+        rank = 5,
+        id = "whisper_tiny_en",
+        displayName = "Whisper tiny.en (q5_1)",
+        shortName = "Whisper tiny.en",
+        qualityLabel = "Theek-thaak",
+        speedLabel = "Bahut fast",
+        languageLabel = "English only",
+        description = "Fastest Whisper model; light on RAM, lower accuracy on accents.",
+        approxSizeLabel = "31 MB",
+        requiresDownload = true,
+        englishOnly = true,
+        optionalModelId = OptionalEngineModelId.WHISPER_TINY_EN,
+        estimateRealTimeFactor = 0.14f
+    ),
+    TINYASR(
+        rank = 6,
+        id = "tinyasr",
+        displayName = "TinyASR (Default)",
+        shortName = "TinyASR",
+        qualityLabel = "Theek-thaak",
+        speedLabel = "Sabse fast",
+        languageLabel = "Multilingual (75+)",
+        description = "Default lightweight ASR; fastest overall and works for all languages.",
+        approxSizeLabel = "~31 MB pack",
+        requiresDownload = false,
+        englishOnly = false,
+        estimateRealTimeFactor = 0.10f
     );
+
+    val isWhisper: Boolean
+        get() = optionalModelId != null
 
     companion object {
         fun fromId(id: String?): AsrEngineId =
@@ -34,34 +123,151 @@ enum class AsrEngineId(
     }
 }
 
+/**
+ * LIST B — Ranked heaviest / best quality (rank 1) -> lightest / fastest (rank 6).
+ * IDs for existing v1.3.0 entries (`qwen_hinglish`, `mlkit_hi`) are preserved unchanged.
+ * Qwen2.5-3B is intentionally excluded (non-commercial license).
+ */
 enum class TranslationModeId(
+    val rank: Int,
     val id: String,
     val displayName: String,
     val shortName: String,
+    val qualityLabel: String,
+    val speedLabel: String,
+    val languageLabel: String,
     val description: String,
     val approxSizeLabel: String,
-    val requiresDownload: Boolean
+    val requiresDownload: Boolean,
+    val isRecommended: Boolean = false,
+    val recommendedBadgeText: String = "Recommended",
+    val optionalModelId: OptionalEngineModelId? = null,
+    val estimateRealTimeFactor: Float = 0.05f
 ) {
-    MLKIT_HINDI(
-        id = "mlkit_hi",
-        displayName = "Normal Hindi (ML Kit)",
-        shortName = "Normal Hindi",
-        description = "Fast, offline, formal/shuddh Hindi translation.",
-        approxSizeLabel = "Included (~30 MB pack)",
-        requiresDownload = false
+    QWEN3_4B(
+        rank = 1,
+        id = "qwen3_4b",
+        displayName = "Qwen3-4B (Q4_K_M)",
+        shortName = "Qwen3 4B Hinglish",
+        qualityLabel = "Best",
+        speedLabel = "Bahut slow",
+        languageLabel = "Hinglish (Devanagari)",
+        description = "Sabse best quality, bahut slow, zyada RAM chahiye (6+ GB free ideal).",
+        approxSizeLabel = "2.33 GB",
+        requiresDownload = true,
+        optionalModelId = OptionalEngineModelId.QWEN3_4B,
+        estimateRealTimeFactor = 2.8f
+    ),
+    QWEN3_17B(
+        rank = 2,
+        id = "qwen3_17b",
+        displayName = "Qwen3-1.7B (Q4_K_M)",
+        shortName = "Qwen3 1.7B Hinglish",
+        qualityLabel = "Bahut achhi",
+        speedLabel = "Slow",
+        languageLabel = "Hinglish (Devanagari)",
+        description = "Newer Qwen3 family (thinking off) with stronger Hinglish than Qwen2.5-1.5B.",
+        approxSizeLabel = "1.03 GB",
+        requiresDownload = true,
+        optionalModelId = OptionalEngineModelId.QWEN3_17B,
+        estimateRealTimeFactor = 1.25f
     ),
     QWEN_HINGLISH(
+        rank = 3,
         id = "qwen_hinglish",
-        displayName = "Hinglish (roz-marra wali Hindi)",
-        shortName = "Hinglish",
-        description = "Qwen2.5-1.5B everyday spoken Hindi in Devanagari (keeps common English words).",
+        displayName = "Qwen2.5-1.5B-Instruct (Q4_K_M)",
+        shortName = "Qwen 1.5B Hinglish",
+        qualityLabel = "Achhi",
+        speedLabel = "Slow",
+        languageLabel = "Hinglish (Devanagari)",
+        description = "Existing Hinglish model kept for compatibility; slower on phones.",
         approxSizeLabel = "1.04 GB",
-        requiresDownload = true
+        requiresDownload = true,
+        optionalModelId = OptionalEngineModelId.QWEN_HINGLISH,
+        estimateRealTimeFactor = 1.15f
+    ),
+    QWEN3_06B(
+        rank = 4,
+        id = "qwen3_06b",
+        displayName = "Qwen3-0.6B (Q4_K_M)",
+        shortName = "Qwen3 0.6B Hinglish",
+        qualityLabel = "Achhi",
+        speedLabel = "Medium-Fast",
+        languageLabel = "Hinglish (Devanagari)",
+        description = "Small Qwen3 model (thinking off) — great balance for everyday phones.",
+        approxSizeLabel = "378 MB",
+        requiresDownload = true,
+        isRecommended = true,
+        recommendedBadgeText = "Recommended",
+        optionalModelId = OptionalEngineModelId.QWEN3_06B,
+        estimateRealTimeFactor = 0.50f
+    ),
+    QWEN25_05B(
+        rank = 5,
+        id = "qwen25_05b",
+        displayName = "Qwen2.5-0.5B-Instruct (Q4_K_M)",
+        shortName = "Qwen 0.5B Hinglish",
+        qualityLabel = "Theek-thaak",
+        speedLabel = "Fast",
+        languageLabel = "Hinglish (Devanagari)",
+        description = "Sabse fast Hinglish model; lightest LLM, lower accuracy than bigger Qwen.",
+        approxSizeLabel = "469 MB",
+        requiresDownload = true,
+        isRecommended = true,
+        recommendedBadgeText = "Sabse fast Hinglish",
+        optionalModelId = OptionalEngineModelId.QWEN25_05B,
+        estimateRealTimeFactor = 0.42f
+    ),
+    MLKIT_HINDI(
+        rank = 6,
+        id = "mlkit_hi",
+        displayName = "ML Kit Normal Hindi (Default)",
+        shortName = "ML Kit",
+        qualityLabel = "Achhi (Formal)",
+        speedLabel = "Sabse fast",
+        languageLabel = "Formal/shuddh Hindi",
+        description = "No big download, instant offline formal/shuddh Hindi translation.",
+        approxSizeLabel = "~30 MB pack",
+        requiresDownload = false,
+        estimateRealTimeFactor = 0.04f
     );
+
+    val isQwen: Boolean
+        get() = optionalModelId != null
+
+    val isQwen3: Boolean
+        get() = optionalModelId?.isQwen3 == true
 
     companion object {
         fun fromId(id: String?): TranslationModeId =
             entries.firstOrNull { it.id == id } ?: MLKIT_HINDI
+    }
+}
+
+object DubTimeEstimator {
+    /**
+     * Returns an honest rough duration range string (e.g. "~1–2 min estimate")
+     * based on video duration and chosen ASR + translation models.
+     */
+    fun estimateLabel(
+        durationMs: Long,
+        asrEngine: AsrEngineId,
+        translationMode: TranslationModeId
+    ): String {
+        if (durationMs <= 0L) return ""
+        val sec = durationMs / 1000.0
+        // Rough base cost includes audio extract + TTS synthesis (~0.35x) + mux (~0.08x)
+        val factor = 0.43 + asrEngine.estimateRealTimeFactor + translationMode.estimateRealTimeFactor
+        val estSec = (sec * factor).coerceAtLeast(10.0)
+        val lowSec = (estSec * 0.75).roundToInt().coerceAtLeast(5)
+        val highSec = (estSec * 1.35).roundToInt().coerceAtLeast(lowSec + 5)
+        return if (highSec < 90) {
+            "Est. ~${lowSec}–${highSec}s (approx)"
+        } else {
+            val lowMin = (lowSec / 60.0).roundToInt().coerceAtLeast(1)
+            val highMin = (highSec / 60.0).roundToInt().coerceAtLeast(lowMin + 1)
+            "Est. ~${lowMin}–${highMin} min (approx)"
+        }
     }
 }
 

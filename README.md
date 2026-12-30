@@ -2,6 +2,16 @@
 
 An on-device Android app (Kotlin + Jetpack Compose, `minSdk 26`, `targetSdk 35`, `arm64-v8a`) that dubs videos into Hindi **fully on the phone** with **smooth, timeline-synced neural Hindi speech**.
 
+## What's New in v1.4.0
+- **Permanent Signing Keystore (`keystore/hindidub.jks`):** Both `debug` and `release` builds (local and GitHub Actions) now use the exact same permanent keystore with `applicationId = "com.hindidub.app"` (no `.debug` suffix) so updates install cleanly in-place preserving downloaded models, settings, and cache.
+- **Full Ranked Model Catalog (Heavy → Light):** Two independent ranked lists in Settings with honest quality/speed badges, `Recommended` markers, storage usage/warnings, and automatic recognition of already-downloaded `Whisper small.en` and `Qwen2.5-1.5B`:
+  - **Kaun sunega (ASR):** `A1` Whisper `large-v3-turbo` (`547 MB`) → `A2` Whisper `small.en` (`181 MB`) → `A3` Whisper `small` multilingual (`181 MB`) → `A4` Whisper `base.en` (`57 MB`, Recommended) → `A5` Whisper `tiny.en` (`31 MB`) → `A6` TinyASR (default).
+  - **Kaise translate hoga:** `B1` Qwen3-4B (`2.33 GB`) → `B2` Qwen3-1.7B (`1.03 GB`) → `B3` Qwen2.5-1.5B (`1.04 GB`) → `B4` Qwen3-0.6B (`378 MB`, Recommended) → `B5` Qwen2.5-0.5B (`469 MB`, Recommended: Sabse fast Hinglish) → `B6` ML Kit Normal Hindi (default). *(Qwen2.5-3B excluded — non-commercial license.)*
+- **Mandatory Speed Optimizations:**
+  - **Whisper:** greedy decoding, no fallback re-decode stalls (`temperature_inc = 0`), trimmed `audio_ctx` for chunks < 24s, fast RMS/VAD silence-skip gate, and multilingual language forwarding.
+  - **Qwen/llama.cpp:** **system-prompt KV cache reuse** across batches (`llama_memory_seq_rm`), Qwen3 **non-thinking mode** (`<think>\n\n</think>\n\n` prefill + regex strip), repetition penalty (`1.12`), and per-model tuned batch sizes (`5–8`).
+- **Time Estimate Before Dubbing:** Shows an honest rough duration estimate range based on chosen models and video length.
+
 ## What's New in v1.3.0
 - **Choose-able ASR + Translation Modes (`Sunne aur translate karne ka mode`):** Mix any of 4 combinations in Settings (default remains `TinyASR + ML Kit`):
   - **Choice A — Kaun sunega (ASR):**

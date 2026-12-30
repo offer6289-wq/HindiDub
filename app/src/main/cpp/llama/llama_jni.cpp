@@ -19,8 +19,10 @@ struct LlamaHolder {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
     const llama_vocab * vocab = nullptr;
-    int n_ctx = 2048;
+    int n_ctx = 1536;
     int n_batch = 512;
+    std::string cached_sys_prompt;
+    int32_t cached_sys_tokens = 0;
     std::atomic<bool> cancel_requested{false};
 };
 
@@ -195,9 +197,33 @@ Java_com_hindidub_app_translate_LlamaNative_nativeFreeModel(
     LOGI("Llama model freed");
 }
 
+static bool decode_tokens_chunked(
+        LlamaHolder * holder,
+        std::vector<llama_token> & tokens,
+        int32_t start_pos) {
+    // llama_batch_get_one tracks positions from the current KV cache automatically
+    (void)start_pos;
+    for (size_t offset = 0; offset < tokens.size(); offset += static_cast<size_t>(holder->n_batch)) {
+        if (holder->cancel_requested.load(std::memory_order_relaxed)) {
+            return false;
+        }
+        int32_t chunk = static_cast<int32_t>(
+                std::min(static_cast<size_t>(holder->n_batch), tokens.size() - offset));
+        llama_batch batch = llama_batch_get_one(tokens.data() + offset, chunk);
+        if (llama_decode(holder->ctx, batch) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
- * Generates a Qwen2.5 ChatML response and returns raw UTF-8 bytes so Devanagari
+ * Generates a Qwen2.5 / Qwen3 ChatML response and returns raw UTF-8 bytes so Devanagari
  * 3-byte sequences never trigger JNI Modified UTF-8 issues.
+ * - Reuses the system-prompt KV cache across batches via llama_memory_seq_rm.
+ * - When noThinkPrefill is true (Qwen3), prefills an empty <think></think> block so
+ *   zero thinking tokens are ever generated.
+ * - Applies repetition penalty to prevent Devanagari token loops.
  */
 JNIEXPORT jbyteArray JNICALL
 Java_com_hindidub_app_translate_LlamaNative_nativeGenerateUtf8(
@@ -209,54 +235,94 @@ Java_com_hindidub_app_translate_LlamaNative_nativeGenerateUtf8(
         jint maxTokens,
         jfloat temperature,
         jfloat topP,
-        jint topK) {
+        jint topK,
+        jfloat repeatPenalty,
+        jboolean noThinkPrefill) {
     auto * holder = reinterpret_cast<LlamaHolder *>(handle);
     if (!holder || !holder->ctx || !holder->vocab) {
         return to_utf8_bytes(env, "");
     }
 
     holder->cancel_requested.store(false, std::memory_order_relaxed);
-    llama_memory_clear(llama_get_memory(holder->ctx), true);
+    llama_memory_t mem = llama_get_memory(holder->ctx);
 
     std::string sys = jstring_to_std(env, systemPrompt);
     std::string usr = jstring_to_std(env, userPrompt);
 
-    std::string prompt;
-    prompt.reserve(sys.size() + usr.size() + 128);
-    prompt += "<|im_start|>system\n";
-    prompt += sys;
-    prompt += "<|im_end|>\n<|im_start|>user\n";
-    prompt += usr;
-    prompt += "<|im_end|>\n<|im_start|>assistant\n";
+    std::string sys_part;
+    sys_part.reserve(sys.size() + 48);
+    sys_part += "<|im_start|>system\n";
+    sys_part += sys;
+    sys_part += "<|im_end|>\n";
 
-    std::vector<llama_token> tokens;
-    if (!tokenize_prompt(holder->vocab, prompt, tokens) || tokens.empty()) {
-        LOGE("Failed to tokenize prompt");
+    // Reuse cached system-prompt KV entries across batches when unchanged
+    bool sys_cache_ok = false;
+    if (holder->cached_sys_tokens > 0 && holder->cached_sys_prompt == sys_part) {
+        sys_cache_ok = llama_memory_seq_rm(mem, 0, holder->cached_sys_tokens, -1);
+    }
+
+    if (!sys_cache_ok) {
+        llama_memory_clear(mem, true);
+        holder->cached_sys_prompt.clear();
+        holder->cached_sys_tokens = 0;
+
+        std::vector<llama_token> sys_tokens;
+        if (!tokenize_prompt(holder->vocab, sys_part, sys_tokens) || sys_tokens.empty()) {
+            LOGE("Failed to tokenize system prompt");
+            return to_utf8_bytes(env, "");
+        }
+        if (!decode_tokens_chunked(holder, sys_tokens, 0)) {
+            if (!holder->cancel_requested.load(std::memory_order_relaxed)) {
+                LOGE("llama_decode failed during system prompt prefill");
+            }
+            return to_utf8_bytes(env, "");
+        }
+        holder->cached_sys_prompt = sys_part;
+        holder->cached_sys_tokens = static_cast<int32_t>(sys_tokens.size());
+        LOGI("Cached system prompt KV prefix (%d tokens)", holder->cached_sys_tokens);
+    }
+
+    std::string user_part;
+    user_part.reserve(usr.size() + 96);
+    user_part += "<|im_start|>user\n";
+    user_part += usr;
+    if (noThinkPrefill == JNI_TRUE) {
+        user_part += "\n/no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+    } else {
+        user_part += "<|im_end|>\n<|im_start|>assistant\n";
+    }
+
+    std::vector<llama_token> user_tokens;
+    if (!tokenize_prompt(holder->vocab, user_part, user_tokens) || user_tokens.empty()) {
+        LOGE("Failed to tokenize user prompt");
         return to_utf8_bytes(env, "");
     }
 
-    const int max_gen = maxTokens > 0 ? maxTokens : 512;
-    if (static_cast<int>(tokens.size()) + max_gen + 8 > holder->n_ctx) {
-        LOGW("Prompt tokens (%zu) + maxGen (%d) exceeds n_ctx (%d); capping maxGen",
-             tokens.size(), max_gen, holder->n_ctx);
+    const int32_t total_prompt_tokens = holder->cached_sys_tokens + static_cast<int32_t>(user_tokens.size());
+    const int max_gen = maxTokens > 0 ? maxTokens : 384;
+    if (total_prompt_tokens + max_gen + 8 > holder->n_ctx) {
+        LOGW("Prompt tokens (%d) + maxGen (%d) exceeds n_ctx (%d); capping maxGen",
+             total_prompt_tokens, max_gen, holder->n_ctx);
+    }
+    if (total_prompt_tokens + 16 >= holder->n_ctx) {
+        LOGE("Prompt too long (%d tokens) for n_ctx (%d)", total_prompt_tokens, holder->n_ctx);
+        return to_utf8_bytes(env, "");
     }
 
-    // Feed prompt in n_batch chunks
-    for (size_t offset = 0; offset < tokens.size(); offset += static_cast<size_t>(holder->n_batch)) {
-        if (holder->cancel_requested.load(std::memory_order_relaxed)) {
-            return to_utf8_bytes(env, "");
+    if (!decode_tokens_chunked(holder, user_tokens, holder->cached_sys_tokens)) {
+        if (!holder->cancel_requested.load(std::memory_order_relaxed)) {
+            LOGE("llama_decode failed during user prompt prefill");
         }
-        int32_t chunk = static_cast<int32_t>(
-                std::min(static_cast<size_t>(holder->n_batch), tokens.size() - offset));
-        llama_batch batch = llama_batch_get_one(tokens.data() + offset, chunk);
-        if (llama_decode(holder->ctx, batch) != 0) {
-            LOGE("llama_decode failed during prompt prefill");
-            return to_utf8_bytes(env, "");
-        }
+        return to_utf8_bytes(env, "");
     }
 
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
+    const float rep_pen = repeatPenalty > 1.0f ? repeatPenalty : 1.0f;
+    if (rep_pen > 1.001f) {
+        const int32_t n_vocab = llama_vocab_n_tokens(holder->vocab);
+        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(n_vocab, 64, rep_pen, 0.0f, 0.0f));
+    }
     if (temperature <= 0.01f) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {
@@ -269,7 +335,7 @@ Java_com_hindidub_app_translate_LlamaNative_nativeGenerateUtf8(
     std::string output;
     output.reserve(1024);
     char piece_buf[256];
-    int available = std::max(32, std::min(max_gen, holder->n_ctx - static_cast<int>(tokens.size()) - 4));
+    int available = std::max(32, std::min(max_gen, holder->n_ctx - total_prompt_tokens - 4));
 
     for (int step = 0; step < available; ++step) {
         if (holder->cancel_requested.load(std::memory_order_relaxed)) {

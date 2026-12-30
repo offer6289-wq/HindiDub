@@ -35,6 +35,7 @@ object WhisperNative {
         audioSamples: FloatArray,
         nSamples: Int,
         nThreads: Int,
+        language: String,
         progressCallback: WhisperProgressCallback?
     ): ByteArray?
 }
@@ -347,6 +348,9 @@ class WhisperTranscriber(
     @Volatile
     private var loadedHandle: Long = 0L
 
+    @Volatile
+    private var loadedModelId: OptionalEngineModelId? = null
+
     private val numThreads: Int by lazy {
         val cores = Runtime.getRuntime().availableProcessors()
         when {
@@ -359,28 +363,34 @@ class WhisperTranscriber(
 
     suspend fun transcribeVideo(
         uri: Uri,
+        asrEngine: com.hindidub.app.settings.AsrEngineId,
         sourceLanguage: SourceLanguage,
         durationMs: Long,
         onStage: (stage: PipelineStage, progress: Float, detail: String) -> Unit,
         onSegment: (TranscriptSegment) -> Unit
     ): List<TranscriptSegment> = withContext(worker) {
-        if (sourceLanguage != SourceLanguage.ENGLISH) {
+        val modelId = asrEngine.optionalModelId
+            ?: throw IOException("${asrEngine.displayName} is not a Whisper model.")
+
+        if (asrEngine.englishOnly && sourceLanguage != SourceLanguage.ENGLISH) {
             throw IOException(
-                "Whisper small.en is English-only. Switch source language to English or choose Fast (TinyASR) mode in Settings."
+                "${asrEngine.displayName} is English-only. Switch source language to English or choose a multilingual model (Whisper small / large-v3-turbo / TinyASR)."
             )
         }
-        val modelFile = optionalModelManager.modelFile(OptionalEngineModelId.WHISPER_SMALL_EN)
-        if (!optionalModelManager.isDownloaded(OptionalEngineModelId.WHISPER_SMALL_EN)) {
-            throw IOException("Whisper small.en model (190 MB) is not downloaded yet. Download it in Settings first.")
+        val modelFile = optionalModelManager.modelFile(modelId)
+        if (!optionalModelManager.isDownloaded(modelId)) {
+            throw IOException("${asrEngine.displayName} (${modelId.sizeLabel}) is not downloaded yet. Download it in Settings first.")
         }
 
-        val handle = ensureLoaded(modelFile.absolutePath)
+        val handle = ensureLoaded(modelId, modelFile.absolutePath)
+        val whisperLang = if (asrEngine.englishOnly) "en" else sourceLanguage.code
         val windowSamples = CHUNK_SECONDS * AudioExtractor.TARGET_SAMPLE_RATE
         val overlapSamples = OVERLAP_SECONDS * AudioExtractor.TARGET_SAMPLE_RATE
         val stepSamples = windowSamples - overlapSamples
         val windowBuf = FloatArray(windowSamples)
         var filled = 0
         var chunkStartSample = 0L
+        var skippedSilentChunks = 0
         val allSegments = ArrayList<TranscriptSegment>()
         val rawForLanguageCheck = ArrayList<WhisperRawSegment>()
         val totalDurMs = durationMs.coerceAtLeast(1L)
@@ -397,10 +407,22 @@ class WhisperTranscriber(
             val baseFrac = (offsetMs.toFloat() / totalDurMs.toFloat()).coerceIn(0f, 0.98f)
             val spanFrac = (chunkDurMs.toFloat() / totalDurMs.toFloat()).coerceIn(0.01f, 1f - baseFrac)
 
+            // Fast VAD/energy gate: skip completely silent regions without waking Whisper
+            if (isMostlySilent(windowBuf, nSamples)) {
+                skippedSilentChunks++
+                val endLabel = TimecodeFormatter.formatMs(offsetMs + chunkDurMs, includeCentiseconds = false)
+                onStage(
+                    PipelineStage.LISTENING,
+                    if (isLast) 1f else (baseFrac + spanFrac).coerceIn(0f, 0.99f),
+                    "${asrEngine.shortName}: silence skipped $doneLabel–$endLabel (${allSegments.size} segments)"
+                )
+                return
+            }
+
             onStage(
                 PipelineStage.LISTENING,
                 baseFrac,
-                "Whisper text nikal raha hai… $doneLabel / $totalLabel (${allSegments.size} segments)"
+                "${asrEngine.shortName} text nikal raha hai… $doneLabel / $totalLabel (${allSegments.size} segments)"
             )
 
             val jsonBytes = WhisperNative.nativeTranscribeChunkUtf8(
@@ -408,13 +430,14 @@ class WhisperTranscriber(
                 audioSamples = windowBuf,
                 nSamples = nSamples,
                 nThreads = numThreads,
+                language = whisperLang,
                 progressCallback = object : WhisperProgressCallback {
                     override fun onProgress(percent: Int) {
                         val p = (baseFrac + spanFrac * (percent.coerceIn(0, 100) / 100f)).coerceIn(0f, 0.99f)
                         onStage(
                             PipelineStage.LISTENING,
                             p,
-                            "Whisper text nikal raha hai… $doneLabel / $totalLabel (${allSegments.size} segments)"
+                            "${asrEngine.shortName} text nikal raha hai… $doneLabel / $totalLabel (${allSegments.size} segments)"
                         )
                     }
                 }
@@ -425,18 +448,18 @@ class WhisperTranscriber(
                 throw CancellationException("Whisper transcription cancelled")
             }
             if (json.contains("\"error\":")) {
-                throw IOException("Whisper failed decoding audio chunk. Try Fast (TinyASR) mode if the file is unusual.")
+                throw IOException("${asrEngine.shortName} failed decoding audio chunk. Try a lighter Whisper model or TinyASR.")
             }
 
             val parsed = WhisperSegmentStitcher.parseChunkJson(json, offsetMs)
             rawForLanguageCheck.addAll(parsed)
 
-            // Early check on the first ~60s of speech so users aren't stuck waiting on non-English audio
-            if (rawForLanguageCheck.size >= 4 && offsetMs <= 90_000L &&
+            // Early non-English guard ONLY for English-only (.en) models
+            if (asrEngine.englishOnly && rawForLanguageCheck.size >= 4 && offsetMs <= 90_000L &&
                 WhisperSegmentStitcher.looksClearlyNonEnglish(rawForLanguageCheck)
             ) {
                 throw IOException(
-                    "This audio does not appear to be English. Whisper small.en only supports English — please switch to Fast (TinyASR) mode in Settings."
+                    "This audio does not appear to be English. ${asrEngine.displayName} is English-only — switch to a multilingual model (Whisper small / large-v3-turbo / TinyASR)."
                 )
             }
 
@@ -456,13 +479,13 @@ class WhisperTranscriber(
                 onStage(
                     PipelineStage.LISTENING,
                     1f,
-                    "Whisper done • $endLabel (${allSegments.size} segments)"
+                    "${asrEngine.shortName} done • $endLabel (${allSegments.size} segments)"
                 )
             }
         }
 
         try {
-            onStage(PipelineStage.LISTENING, 0f, "Loading Whisper small.en ($numThreads threads)...")
+            onStage(PipelineStage.LISTENING, 0f, "Loading ${asrEngine.shortName} ($numThreads threads)...")
             AudioExtractor.streamAudioAs16kMonoFloat(context, uri) { chunk, count, _, _ ->
                 coroutineContext.ensureActive()
                 var pos = 0
@@ -473,7 +496,6 @@ class WhisperTranscriber(
                     pos += take
                     if (filled == windowSamples) {
                         processWindow(windowSamples, chunkStartSample, isLast = false)
-                        // Slide buffer forward leaving the final 2 seconds as overlap
                         System.arraycopy(windowBuf, stepSamples, windowBuf, 0, overlapSamples)
                         filled = overlapSamples
                         chunkStartSample += stepSamples
@@ -485,13 +507,13 @@ class WhisperTranscriber(
                 processWindow(filled, chunkStartSample, isLast = true)
             }
 
-            if (WhisperSegmentStitcher.looksClearlyNonEnglish(rawForLanguageCheck)) {
+            if (asrEngine.englishOnly && WhisperSegmentStitcher.looksClearlyNonEnglish(rawForLanguageCheck)) {
                 throw IOException(
-                    "This audio does not appear to be English. Whisper small.en only supports English — please switch to Fast (TinyASR) mode in Settings."
+                    "This audio does not appear to be English. ${asrEngine.displayName} is English-only — switch to a multilingual model (Whisper small / large-v3-turbo / TinyASR)."
                 )
             }
 
-            Log.i(TAG, "Whisper transcription finished: ${allSegments.size} segments")
+            Log.i(TAG, "${asrEngine.shortName} finished: ${allSegments.size} segments (skippedSilentChunks=$skippedSilentChunks)")
             return@withContext allSegments
         } catch (e: CancellationException) {
             WhisperNative.nativeRequestCancel(handle, true)
@@ -507,13 +529,15 @@ class WhisperTranscriber(
         if (h != 0L) WhisperNative.nativeRequestCancel(h, true)
     }
 
-    private fun ensureLoaded(modelPath: String): Long {
-        if (loadedHandle != 0L) return loadedHandle
+    private fun ensureLoaded(modelId: OptionalEngineModelId, modelPath: String): Long {
+        if (loadedHandle != 0L && loadedModelId == modelId) return loadedHandle
+        releaseModel()
         val h = WhisperNative.nativeLoadModel(modelPath)
         if (h == 0L) {
-            throw IOException("Could not load Whisper small.en model. Try deleting and re-downloading it in Settings.")
+            throw IOException("Could not load ${modelId.displayName}. Free some RAM or re-download it in Settings.")
         }
         loadedHandle = h
+        loadedModelId = modelId
         return h
     }
 
@@ -521,6 +545,7 @@ class WhisperTranscriber(
         val h = loadedHandle
         if (h != 0L) {
             loadedHandle = 0L
+            loadedModelId = null
             WhisperNative.nativeFreeModel(h)
         }
     }
@@ -529,6 +554,26 @@ class WhisperTranscriber(
         requestCancel()
         releaseModel()
         worker.close()
+    }
+
+    private fun isMostlySilent(samples: FloatArray, count: Int): Boolean {
+        if (count <= 0) return true
+        var sumSq = 0.0
+        var peak = 0f
+        // Subsample every 4th sample for ultra-fast scan
+        val stride = 4
+        var scanned = 0
+        var i = 0
+        while (i < count) {
+            val v = samples[i]
+            val abs = if (v < 0f) -v else v
+            if (abs > peak) peak = abs
+            sumSq += (v * v).toDouble()
+            scanned++
+            i += stride
+        }
+        val rms = kotlin.math.sqrt(sumSq / scanned.coerceAtLeast(1))
+        return rms < 0.0045 && peak < 0.02f
     }
 
     companion object {
